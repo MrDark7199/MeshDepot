@@ -3,7 +3,11 @@
 package tor
 
 import (
+	"bufio"
 	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -15,12 +19,6 @@ import (
 	"golang.org/x/net/proxy"
 
 	"meshdepot/internal/safego"
-)
-
-const (
-	// controlPassword and its hash, as in the previous tor container.
-	controlPassword = "meshdepot"
-	hashedPassword  = "16:C9A55C897571F08260917354D70C4C1154427E7F361B74FF64DCA19B37"
 )
 
 // The container shares the host's network stack, so these are host ports: one
@@ -45,13 +43,29 @@ func addressFromEnvironment(key, fallback string) string {
 type Supervisor struct {
 	binaryPath string
 	dataDir    string
+	// password authenticates on the control port. Drawn per process rather than
+	// written into the source: the port sits on the host's loopback, and a
+	// password anyone can read in the repository let every process on the host
+	// reconfigure this Tor.
+	password       string
+	hashedPassword string
 }
 
 func New(binaryPath string) *Supervisor {
 	if binaryPath == "" {
 		binaryPath = "tor"
 	}
-	return &Supervisor{binaryPath: binaryPath, dataDir: "/tmp/meshdepot-tor"}
+	password := randomHex(32)
+	var salt [8]byte
+	if _, failure := rand.Read(salt[:]); failure != nil {
+		panic("tor: no system entropy: " + failure.Error())
+	}
+	return &Supervisor{
+		binaryPath:     binaryPath,
+		dataDir:        "/tmp/meshdepot-tor",
+		password:       password,
+		hashedPassword: hashControlPassword(password, salt),
+	}
 }
 
 // Start runs tor and a watchdog that restarts it on exit, until ctx is cancelled.
@@ -73,7 +87,7 @@ func (supervisor *Supervisor) supervise(ctx context.Context) {
 		command := exec.CommandContext(ctx, supervisor.binaryPath,
 			"--SocksPort", SocksAddr,
 			"--ControlPort", controlAddr,
-			"--HashedControlPassword", hashedPassword,
+			"--HashedControlPassword", supervisor.hashedPassword,
 			"--DataDirectory", supervisor.dataDir,
 			"--MaxCircuitDirtiness", "60",
 			"--NewCircuitPeriod", "60",
@@ -124,6 +138,57 @@ func (supervisor *Supervisor) NewCircuit() error {
 		return failure
 	}
 	defer conn.Close()
-	_, failure = fmt.Fprintf(conn, "AUTHENTICATE \"%s\"\r\nSIGNAL NEWNYM\r\nQUIT\r\n", controlPassword)
-	return failure
+	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	// Each command is sent only after the previous one was accepted, and every
+	// answer is read: writing all three blind made a refused password look like a
+	// rotation, and the circuit silently never changed.
+	reader := bufio.NewReader(conn)
+	for _, command := range []string{
+		fmt.Sprintf("AUTHENTICATE \"%s\"", supervisor.password),
+		"SIGNAL NEWNYM",
+	} {
+		if _, failure := fmt.Fprintf(conn, "%s\r\n", command); failure != nil {
+			return failure
+		}
+		reply, failure := reader.ReadString('\n')
+		if failure != nil {
+			return fmt.Errorf("tor: no answer to %s: %w", strings.Fields(command)[0], failure)
+		}
+		if !strings.HasPrefix(reply, "250") {
+			return fmt.Errorf("tor: %s refused: %s", strings.Fields(command)[0], strings.TrimSpace(reply))
+		}
+	}
+	_, _ = fmt.Fprint(conn, "QUIT\r\n")
+	return nil
+}
+
+func randomHex(byteCount int) string {
+	buffer := make([]byte, byteCount)
+	if _, failure := rand.Read(buffer); failure != nil {
+		panic("tor: no system entropy: " + failure.Error())
+	}
+	return hex.EncodeToString(buffer)
+}
+
+// s2kIndicator is the count byte Tor's --hash-password writes: 96, which
+// stands for 65536 bytes of salted input to hash.
+const s2kIndicator = 0x60
+
+// hashControlPassword builds what tor --hash-password prints: the OpenPGP
+// iterated and salted S2K (RFC 4880, 3.7.1.3) over SHA-1, as
+// "16:" + hex(salt, indicator, digest).
+func hashControlPassword(password string, salt [8]byte) string {
+	count := (16 + (s2kIndicator & 15)) << ((s2kIndicator >> 4) + 6)
+	input := append(salt[:], password...)
+	hasher := sha1.New()
+	for count > 0 {
+		if count < len(input) {
+			hasher.Write(input[:count])
+			break
+		}
+		hasher.Write(input)
+		count -= len(input)
+	}
+	specifier := append(salt[:], s2kIndicator)
+	return "16:" + strings.ToUpper(hex.EncodeToString(specifier)+hex.EncodeToString(hasher.Sum(nil)))
 }

@@ -24,6 +24,7 @@ import (
 	"meshdepot/internal/browser"
 	"meshdepot/internal/config"
 	"meshdepot/internal/crypto"
+	"meshdepot/internal/logx"
 	"meshdepot/internal/platforms/tor"
 	"meshdepot/internal/storage"
 )
@@ -115,7 +116,9 @@ func (deps Deps) torGet(rawURL string, headers map[string]string) ([]byte, int) 
 	if deps.Tor == nil {
 		return nil, 0
 	}
-	_ = deps.Tor.NewCircuit()
+	if failure := deps.Tor.NewCircuit(); failure != nil {
+		logx.Warnf("[tor] new circuit failed, the old one stays: %v", failure)
+	}
 	client, failure := deps.Tor.HTTPClient(defaultTimeoutSecond * time.Second)
 	if failure != nil {
 		return nil, 0
@@ -257,7 +260,9 @@ func (deps Deps) torDownloadFileTo(rawURL, destPath string, headers map[string]s
 	if deps.Tor == nil {
 		return false
 	}
-	_ = deps.Tor.NewCircuit()
+	if failure := deps.Tor.NewCircuit(); failure != nil {
+		logx.Warnf("[tor] new circuit failed, the old one stays: %v", failure)
+	}
 	client, failure := deps.Tor.HTTPClient(downloadTimeout)
 	if failure != nil {
 		return false
