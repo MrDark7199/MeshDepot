@@ -1014,3 +1014,28 @@ func TestAdminVersionNamesTheRunningVersion(t *testing.T) {
 		t.Errorf("without a check nothing may be newer: %v", answer)
 	}
 }
+
+func TestAdminRefusesAnIdentifierThatIsTaken(t *testing.T) {
+	testHarness := newHarness(t)
+
+	answer := testHarness.asAdmin(http.MethodPost, "/api/v1/admin/users",
+		map[string]any{"name": "user@example.org", "password": testPassword})
+	if answer.status != http.StatusConflict || answer.errorKey(t) != "error.identifier_taken" {
+		t.Fatalf("creating with a taken identifier answered %d: %s", answer.status, answer.rawBody)
+	}
+	answer = testHarness.asAdmin(http.MethodPost, "/api/v1/admin/users",
+		map[string]any{"name": "Neu", "email": "MEMBER", "password": testPassword})
+	if answer.status != http.StatusConflict {
+		t.Fatalf("creating with a taken email answered %d: %s", answer.status, answer.rawBody)
+	}
+
+	path := "/api/v1/admin/users/" + testHarness.publicID(testHarness.userID)
+	answer = testHarness.asAdmin(http.MethodPut, path, map[string]any{"name": "Administrator"})
+	if answer.status != http.StatusConflict || answer.errorKey(t) != "error.identifier_taken" {
+		t.Fatalf("renaming onto a taken identifier answered %d: %s", answer.status, answer.rawBody)
+	}
+	answer = testHarness.asAdmin(http.MethodPut, path, map[string]any{"name": "member"})
+	if answer.status != http.StatusOK {
+		t.Fatalf("keeping the own name answered %d: %s", answer.status, answer.rawBody)
+	}
+}

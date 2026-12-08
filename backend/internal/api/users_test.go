@@ -389,8 +389,31 @@ func TestUsersForcePasswordSetsThePasswordWithoutTheOldOne(t *testing.T) {
 	}
 }
 
+// Without a pending forced change the route is no way around the current
+// password: a session alone must not be enough to take the account over.
+func TestUsersForcePasswordRefusesWithoutAPendingChange(t *testing.T) {
+	testHarness := newHarness(t)
+	oldHash := testHarness.scalar("SELECT hash FROM users WHERE id = ?", testHarness.userID)
+
+	answer := testHarness.asUser(http.MethodPost, fmt.Sprintf("/api/v1/users/%s/force-password", testHarness.publicID(testHarness.userID)),
+		map[string]any{"new_password": "ein neues passwort"})
+
+	if answer.status != http.StatusForbidden {
+		t.Fatalf("the forced change without a pending one answered %d: %s", answer.status, answer.rawBody)
+	}
+	if key := answer.errorKey(t); key != "error.forbidden" {
+		t.Fatalf("unexpected error key %q", key)
+	}
+	if hash := testHarness.scalar("SELECT hash FROM users WHERE id = ?", testHarness.userID); hash != oldHash {
+		t.Fatal("the password was changed anyway")
+	}
+}
+
 func TestUsersForcePasswordRejectsAShortPassword(t *testing.T) {
 	testHarness := newHarness(t)
+	if _, failure := testHarness.database.Exec("UPDATE users SET must_change_password = 1 WHERE id = ?", testHarness.userID); failure != nil {
+		t.Fatalf("set must_change_password: %v", failure)
+	}
 
 	answer := testHarness.asUser(http.MethodPost, fmt.Sprintf("/api/v1/users/%s/force-password", testHarness.publicID(testHarness.userID)),
 		map[string]any{"new_password": "kurz"})
@@ -684,5 +707,35 @@ func TestUsersUpdateProfileRefusesAnUnknownDateFormat(t *testing.T) {
 	}
 	if stored := testHarness.scalar("SELECT date_format FROM users WHERE id = ?", testHarness.userID); stored != "" {
 		t.Fatal("the refused notation was stored anyway")
+	}
+}
+
+// A login identifier - name or email, either way round, any letter case -
+// belongs to one account. Otherwise one member can shadow another's login.
+func TestUsersProfileRefusesAnotherAccountsIdentifier(t *testing.T) {
+	testHarness := newHarness(t)
+	path := fmt.Sprintf("/api/v1/users/%s/profile", testHarness.publicID(testHarness.userID))
+
+	for _, body := range []map[string]any{
+		{"name": "admin@example.org"},
+		{"name": "ADMINISTRATOR"},
+		{"email": "Admin@Example.org"},
+	} {
+		answer := testHarness.asUser(http.MethodPut, path, body)
+		if answer.status != http.StatusConflict {
+			t.Fatalf("%v answered %d: %s", body, answer.status, answer.rawBody)
+		}
+		if key := answer.errorKey(t); key != "error.identifier_taken" {
+			t.Fatalf("%v produced the error key %q", body, key)
+		}
+	}
+	if name := testHarness.scalar("SELECT name FROM users WHERE id = ?", testHarness.userID); name != "member" {
+		t.Fatalf("the name became %q", name)
+	}
+
+	// The account's own identifiers stay usable, in any case.
+	answer := testHarness.asUser(http.MethodPut, path, map[string]any{"name": "Member", "email": "USER@example.org"})
+	if answer.status != http.StatusOK {
+		t.Fatalf("re-saving the own identifiers answered %d: %s", answer.status, answer.rawBody)
 	}
 }

@@ -2,6 +2,7 @@ package api
 
 import (
 	"net/http"
+	"net/url"
 	"strings"
 
 	"meshdepot/internal/httpx"
@@ -179,7 +180,66 @@ func (server *Server) Router() http.Handler {
 	// - Embedded SPA (catch-all; /api/* stays unaffected) -
 	mux.Handle("/", webui.Handler())
 
-	return server.cors(mux)
+	return server.cors(server.refuseCrossOriginWrites(mux))
+}
+
+// refuseCrossOriginWrites stops forged writes that ride on the session cookie.
+// SameSite=Strict keeps other sites out, but not other origins of the same site
+// - another port on the same host, another host under the same internal domain
+// - and the API accepts JSON sent as text/plain and uploads sent by a plain
+// form. Whether a request came from this origin is what the browser states in
+// Sec-Fetch-Site, or in Origin where it predates Fetch Metadata.
+//
+// Left alone: reads, which change nothing; requests with an Authorization
+// header, which a page cannot attach cross-origin without a preflight CORS
+// refuses (the extension's API-key calls); and clients that send neither
+// header, which are not browsers and hold no ambient cookie to abuse.
+func (server *Server) refuseCrossOriginWrites(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		if !isStateChanging(request.Method) || request.Header.Get("Authorization") != "" ||
+			server.sameOriginRequest(request) {
+			next.ServeHTTP(responseWriter, request)
+			return
+		}
+		httpx.Error(responseWriter, http.StatusForbidden, "error.cross_origin_request")
+	})
+}
+
+func isStateChanging(method string) bool {
+	switch method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	return true
+}
+
+func (server *Server) sameOriginRequest(request *http.Request) bool {
+	origin := strings.TrimRight(request.Header.Get("Origin"), "/")
+	appOrigin := strings.TrimRight(server.Cfg.AppURL, "/")
+	if origin != "" && appOrigin != "" && strings.EqualFold(origin, appOrigin) {
+		return true
+	}
+	switch request.Header.Get("Sec-Fetch-Site") {
+	case "same-origin", "none":
+		return true
+	case "":
+		// No Fetch Metadata: an older browser, or no browser at all.
+	default:
+		return false
+	}
+	if origin == "" {
+		return true
+	}
+	parsed, failure := url.Parse(origin)
+	if failure != nil || parsed.Host == "" {
+		// Includes "null", which sandboxed frames and some redirects send.
+		return false
+	}
+	if strings.EqualFold(parsed.Host, request.Host) {
+		return true
+	}
+	forwarded := httpx.ForwardedHost(request)
+	return forwarded != "" && strings.EqualFold(parsed.Host, forwarded)
 }
 
 // cors allows exactly one configured origin (APP_URL) to make credentialed
