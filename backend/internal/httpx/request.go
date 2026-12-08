@@ -93,6 +93,20 @@ func isTrustedProxy(address string) bool {
 	return false
 }
 
+// ForwardedHost is the host a trusted reverse proxy says the client asked for,
+// or "" when the request did not come through one. A proxy that rewrites Host
+// for its upstream still names the original in X-Forwarded-Host.
+func ForwardedHost(request *http.Request) string {
+	if !isTrustedProxy(remoteIP(request)) {
+		return ""
+	}
+	forwarded := request.Header.Get("X-Forwarded-Host")
+	if comma := strings.Index(forwarded, ","); comma >= 0 {
+		forwarded = forwarded[:comma]
+	}
+	return strings.TrimSpace(forwarded)
+}
+
 // IsSecureConnection reports whether the request arrived over a connection nobody
 // on the way could read. Behind a reverse proxy the last hop is plaintext by
 // design, so the proxy's X-Forwarded-Proto is used - but only from one the

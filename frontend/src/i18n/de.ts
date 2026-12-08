@@ -541,6 +541,7 @@ export default {
   'error.invalid_share_expiry':  'Nicht unterstützte Laufzeit für einen Teilen-Link.',
   'error.invalid_email':         'Bitte eine gültige E-Mail-Adresse eingeben.',
   'error.identifier_taken':      'Dieser Name oder diese E-Mail-Adresse wird schon von einem anderen Konto verwendet.',
+  'error.cross_origin_request':  'Die Anfrage kam von einer anderen Seite und wurde deshalb abgelehnt.',
   'error.no_users_matched':      'Kein Konto zu diesem Namen oder dieser Adresse gefunden.',
   'error.invalid_url':           'Bitte eine gültige Web-Adresse angeben, z. B. printables.com/model/12345. Das https:// darf fehlen.',
   'error.invalid_input':         'Der übermittelte Wert ist ungültig.',

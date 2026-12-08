@@ -208,3 +208,20 @@ func TestSetTrustedProxiesReplacesPreviousList(t *testing.T) {
 		t.Fatalf("the old entry is still active: %q", address)
 	}
 }
+
+// X-Forwarded-Host is believed only from a trusted proxy: anyone else could
+// name whatever host passes the origin check.
+func TestForwardedHostOnlyFromATrustedProxy(t *testing.T) {
+	resetTrustedProxies(t)
+	request := httptest.NewRequest(http.MethodPost, "/", nil)
+	request.RemoteAddr = "10.0.0.2:40000"
+	request.Header.Set("X-Forwarded-Host", "meshdepot.example.internal, other.example")
+
+	if host := ForwardedHost(request); host != "" {
+		t.Fatalf("an untrusted peer was believed: %q", host)
+	}
+	SetTrustedProxies([]string{"10.0.0.2"})
+	if host := ForwardedHost(request); host != "meshdepot.example.internal" {
+		t.Fatalf("the trusted proxy's host came back as %q", host)
+	}
+}
