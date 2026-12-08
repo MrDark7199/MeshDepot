@@ -735,3 +735,29 @@ func TestPendingTokenExpires(t *testing.T) {
 		t.Fatalf("an expired pending token was accepted: %d", recorder.Code)
 	}
 }
+
+// Names are not unique in older databases, and a member could set theirs to
+// another account's email. The first matching row used to decide alone, so the
+// owner of the identifier was refused with their correct password.
+func TestLoginFindsTheAccountBehindAShadowingName(t *testing.T) {
+	service, database := newTestAuth(t)
+	insertUser(t, database, "mallory@example.org", "victim@example.org", "mallory-password")
+	insertUser(t, database, "victim@example.org", "victim", "victim-password")
+
+	recorder, request := postJSON(t, `{"email":"victim@example.org","password":"victim-password"}`)
+	service.Login(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the shadowed account was refused: %d %s", recorder.Code, recorder.Body.String())
+	}
+	if data := dataOf(t, recorder); data["name"] != "victim" {
+		t.Fatalf("logged into the wrong account: %v", data)
+	}
+
+	// The email match wins over a name match, so the shadowing account cannot be
+	// reached through the victim's address even with its own password.
+	recorder, request = postJSON(t, `{"email":"victim@example.org","password":"mallory-password"}`)
+	service.Login(recorder, request)
+	if recorder.Code != http.StatusUnauthorized {
+		t.Fatalf("the shadowing account logged in via the victim's address: %d", recorder.Code)
+	}
+}

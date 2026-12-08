@@ -709,3 +709,33 @@ func TestUsersUpdateProfileRefusesAnUnknownDateFormat(t *testing.T) {
 		t.Fatal("the refused notation was stored anyway")
 	}
 }
+
+// A login identifier - name or email, either way round, any letter case -
+// belongs to one account. Otherwise one member can shadow another's login.
+func TestUsersProfileRefusesAnotherAccountsIdentifier(t *testing.T) {
+	testHarness := newHarness(t)
+	path := fmt.Sprintf("/api/v1/users/%s/profile", testHarness.publicID(testHarness.userID))
+
+	for _, body := range []map[string]any{
+		{"name": "admin@example.org"},
+		{"name": "ADMINISTRATOR"},
+		{"email": "Admin@Example.org"},
+	} {
+		answer := testHarness.asUser(http.MethodPut, path, body)
+		if answer.status != http.StatusConflict {
+			t.Fatalf("%v answered %d: %s", body, answer.status, answer.rawBody)
+		}
+		if key := answer.errorKey(t); key != "error.identifier_taken" {
+			t.Fatalf("%v produced the error key %q", body, key)
+		}
+	}
+	if name := testHarness.scalar("SELECT name FROM users WHERE id = ?", testHarness.userID); name != "member" {
+		t.Fatalf("the name became %q", name)
+	}
+
+	// The account's own identifiers stay usable, in any case.
+	answer := testHarness.asUser(http.MethodPut, path, map[string]any{"name": "Member", "email": "USER@example.org"})
+	if answer.status != http.StatusOK {
+		t.Fatalf("re-saving the own identifiers answered %d: %s", answer.status, answer.rawBody)
+	}
+}

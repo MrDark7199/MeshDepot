@@ -2,7 +2,9 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"io"
 	"meshdepot/internal/coerce"
 	"meshdepot/internal/dateformat"
@@ -54,6 +56,9 @@ func (server *Server) UsersUpdateProfile(responseWriter http.ResponseWriter, req
 	var args []any
 	if value, present := body["name"]; present {
 		name := strings.TrimSpace(coerce.StringOr(value, ""))
+		if !server.refuseTakenIdentifiers(responseWriter, currentUserID, name) {
+			return
+		}
 		// The column is NOT NULL DEFAULT '', so a cleared name is the empty string.
 		// Writing NULL failed the whole update with a 500, email included.
 		assignments = append(assignments, "name = ?")
@@ -66,6 +71,9 @@ func (server *Server) UsersUpdateProfile(responseWriter http.ResponseWriter, req
 				httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.invalid_email")
 				return
 			}
+		}
+		if !server.refuseTakenIdentifiers(responseWriter, currentUserID, email) {
+			return
 		}
 		assignments = append(assignments, "email = ?")
 		args = append(args, nullIfEmpty(email))
@@ -324,6 +332,44 @@ func (server *Server) avatarFile(query string, args ...any) string {
 		return ""
 	}
 	return server.layout().Abs(stored)
+}
+
+// identifierTaken reports whether another account already answers to value as
+// its name or email, compared as the login compares: case-insensitively. Either
+// field logs in, so a name must not equal another account's email either. An
+// empty value is never taken. ok=false means a 500 was written.
+func (server *Server) identifierTaken(responseWriter http.ResponseWriter, value string, exceptUserID int) (taken, ok bool) {
+	if value == "" {
+		return false, true
+	}
+	var found int
+	failure := server.DB.QueryRow(
+		`SELECT 1 FROM users WHERE id != ? AND (email = ? COLLATE NOCASE OR name = ? COLLATE NOCASE) LIMIT 1`,
+		exceptUserID, value, value).Scan(&found)
+	if errors.Is(failure, sql.ErrNoRows) {
+		return false, true
+	}
+	if failure != nil {
+		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
+		return false, false
+	}
+	return true, true
+}
+
+// refuseTakenIdentifiers checks every identifier a request wants to set and
+// answers 409 for the first one in use. ok=false means a response was written.
+func (server *Server) refuseTakenIdentifiers(responseWriter http.ResponseWriter, exceptUserID int, values ...string) bool {
+	for _, value := range values {
+		taken, ok := server.identifierTaken(responseWriter, value, exceptUserID)
+		if !ok {
+			return false
+		}
+		if taken {
+			httpx.Error(responseWriter, http.StatusConflict, "error.identifier_taken")
+			return false
+		}
+	}
+	return true
 }
 
 func nullIfEmpty(value string) any {

@@ -87,6 +87,11 @@ func (server *Server) AdminCreate(responseWriter http.ResponseWriter, request *h
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
 		return
 	}
+	email := strings.TrimSpace(coerce.StringOr(body["email"], ""))
+	// Nobody to except yet: every existing account counts.
+	if !server.refuseTakenIdentifiers(responseWriter, 0, name, email) {
+		return
+	}
 	hash, failure := auth.HashPassword(password)
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
@@ -94,7 +99,7 @@ func (server *Server) AdminCreate(responseWriter http.ResponseWriter, request *h
 	}
 	insertResult, failure := server.DB.Exec(
 		`INSERT INTO users (name, email, hash, admin, must_change_password, state, public_id) VALUES (?, ?, ?, ?, ?, 'active', ?)`,
-		name, nullIfEmpty(strings.TrimSpace(coerce.StringOr(body["email"], ""))), hash, intFlag(body, "admin", 0), intFlag(body, "must_change_password", 0), publicid.New())
+		name, nullIfEmpty(email), hash, intFlag(body, "admin", 0), intFlag(body, "must_change_password", 0), publicid.New())
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
@@ -133,12 +138,20 @@ func (server *Server) AdminUpdate(responseWriter http.ResponseWriter, request *h
 	var assignments []string
 	var args []any
 	if value, ok := body["name"]; ok {
+		name := strings.TrimSpace(coerce.StringOr(value, ""))
+		if !server.refuseTakenIdentifiers(responseWriter, id, name) {
+			return
+		}
 		assignments = append(assignments, "name = ?")
-		args = append(args, strings.TrimSpace(coerce.StringOr(value, "")))
+		args = append(args, name)
 	}
 	if value, ok := body["email"]; ok {
+		email := strings.TrimSpace(coerce.StringOr(value, ""))
+		if !server.refuseTakenIdentifiers(responseWriter, id, email) {
+			return
+		}
 		assignments = append(assignments, "email = ?")
-		args = append(args, nullIfEmpty(strings.TrimSpace(coerce.StringOr(value, ""))))
+		args = append(args, nullIfEmpty(email))
 	}
 	if value, ok := body["admin"]; ok {
 		// Revoking admin is as final as deactivating: the last admin could otherwise

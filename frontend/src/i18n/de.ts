@@ -540,6 +540,7 @@ export default {
   'error.custom_css_too_long':   'Das Stylesheet ist zu groß (maximal 64 KB).',
   'error.invalid_share_expiry':  'Nicht unterstützte Laufzeit für einen Teilen-Link.',
   'error.invalid_email':         'Bitte eine gültige E-Mail-Adresse eingeben.',
+  'error.identifier_taken':      'Dieser Name oder diese E-Mail-Adresse wird schon von einem anderen Konto verwendet.',
   'error.no_users_matched':      'Kein Konto zu diesem Namen oder dieser Adresse gefunden.',
   'error.invalid_url':           'Bitte eine gültige Web-Adresse angeben, z. B. printables.com/model/12345. Das https:// darf fehlen.',
   'error.invalid_input':         'Der übermittelte Wert ist ungültig.',
