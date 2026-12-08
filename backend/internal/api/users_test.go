@@ -389,8 +389,31 @@ func TestUsersForcePasswordSetsThePasswordWithoutTheOldOne(t *testing.T) {
 	}
 }
 
+// Without a pending forced change the route is no way around the current
+// password: a session alone must not be enough to take the account over.
+func TestUsersForcePasswordRefusesWithoutAPendingChange(t *testing.T) {
+	testHarness := newHarness(t)
+	oldHash := testHarness.scalar("SELECT hash FROM users WHERE id = ?", testHarness.userID)
+
+	answer := testHarness.asUser(http.MethodPost, fmt.Sprintf("/api/v1/users/%s/force-password", testHarness.publicID(testHarness.userID)),
+		map[string]any{"new_password": "ein neues passwort"})
+
+	if answer.status != http.StatusForbidden {
+		t.Fatalf("the forced change without a pending one answered %d: %s", answer.status, answer.rawBody)
+	}
+	if key := answer.errorKey(t); key != "error.forbidden" {
+		t.Fatalf("unexpected error key %q", key)
+	}
+	if hash := testHarness.scalar("SELECT hash FROM users WHERE id = ?", testHarness.userID); hash != oldHash {
+		t.Fatal("the password was changed anyway")
+	}
+}
+
 func TestUsersForcePasswordRejectsAShortPassword(t *testing.T) {
 	testHarness := newHarness(t)
+	if _, failure := testHarness.database.Exec("UPDATE users SET must_change_password = 1 WHERE id = ?", testHarness.userID); failure != nil {
+		t.Fatalf("set must_change_password: %v", failure)
+	}
 
 	answer := testHarness.asUser(http.MethodPost, fmt.Sprintf("/api/v1/users/%s/force-password", testHarness.publicID(testHarness.userID)),
 		map[string]any{"new_password": "kurz"})

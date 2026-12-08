@@ -157,6 +157,18 @@ func (server *Server) UsersForcePassword(responseWriter http.ResponseWriter, req
 	if !ok {
 		return
 	}
+	// Only while a change is owed. Otherwise this route set a new password from the
+	// session alone and made the current-password check of change-password moot:
+	// anyone holding a session could take the account over for good.
+	var mustChange int
+	if failure := server.DB.QueryRow("SELECT must_change_password FROM users WHERE id = ?", currentUserID).Scan(&mustChange); failure != nil {
+		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
+		return
+	}
+	if mustChange != 1 {
+		httpx.Error(responseWriter, http.StatusForbidden, "error.forbidden")
+		return
+	}
 	var body struct {
 		New string `json:"new_password"`
 	}
