@@ -49,7 +49,9 @@ func (printables Printables) graphQLWithStatus(body string, headers map[string]s
 	}
 	logx.Errorf("%s", describeUnusableGraphQLAnswer("direct", body, headers, response, status))
 	for attempt := 1; attempt <= 2 && printables.Tor != nil; attempt++ {
-		_ = printables.Tor.NewCircuit()
+		if failure := printables.Tor.NewCircuit(); failure != nil {
+			logx.Warnf("[tor] new circuit failed, the old one stays: %v", failure)
+		}
 		torResponse, torStatus := printables.torPost(printablesGraphQL, body, headers)
 		if usableGraphQLAnswer(torResponse, torStatus) {
 			return torResponse, torStatus

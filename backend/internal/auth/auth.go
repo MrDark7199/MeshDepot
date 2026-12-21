@@ -63,15 +63,42 @@ func scanUser(row interface{ Scan(...any) error }) (userRow, error) {
 	return user, failure
 }
 
-// loadByIdentifier loads a user by email or name, compared case-insensitively -
-// only the password must match exactly. Deactivated accounts come back too, so
-// Login can tell their owner why they are refused; every other caller checks
-// userRow.state itself.
-func (service *Auth) loadByIdentifier(identifier string) (userRow, error) {
-	return scanUser(service.db.QueryRow(
-		"SELECT "+userColumns+" FROM users WHERE (email = ? COLLATE NOCASE OR name = ? COLLATE NOCASE) LIMIT 1",
-		identifier, identifier,
-	))
+// maxLoginCandidates bounds the password checks one login attempt can cost.
+const maxLoginCandidates = 5
+
+// loadCandidates loads the accounts an identifier may name, compared
+// case-insensitively - only the password must match exactly. An email match
+// rules out every name match: names were never unique, and a member who set
+// their name to someone else's address must not stand between that person and
+// their account. Deactivated accounts come back too, so Login can tell their
+// owner why they are refused.
+func (service *Auth) loadCandidates(identifier string) ([]userRow, error) {
+	candidates, failure := service.queryUsers(
+		"SELECT "+userColumns+" FROM users WHERE email = ? COLLATE NOCASE ORDER BY id LIMIT ?",
+		identifier, maxLoginCandidates)
+	if failure != nil || len(candidates) > 0 {
+		return candidates, failure
+	}
+	return service.queryUsers(
+		"SELECT "+userColumns+" FROM users WHERE name = ? COLLATE NOCASE ORDER BY id LIMIT ?",
+		identifier, maxLoginCandidates)
+}
+
+func (service *Auth) queryUsers(query string, args ...any) ([]userRow, error) {
+	rows, failure := service.db.Query(query, args...)
+	if failure != nil {
+		return nil, failure
+	}
+	defer rows.Close()
+	var users []userRow
+	for rows.Next() {
+		user, failure := scanUser(rows)
+		if failure != nil {
+			return nil, failure
+		}
+		users = append(users, user)
+	}
+	return users, rows.Err()
 }
 
 func (service *Auth) loadByID(id int) (userRow, error) {
@@ -135,12 +162,20 @@ func (service *Auth) Login(responseWriter http.ResponseWriter, request *http.Req
 		httpx.Error(responseWriter, http.StatusTooManyRequests, "error.too_many_attempts")
 		return
 	}
-	user, failure := service.loadByIdentifier(identifier)
-	if failure != nil {
+	candidates, failure := service.loadCandidates(identifier)
+	if failure != nil || len(candidates) == 0 {
 		// Spend the same time as a real bcrypt check.
 		VerifyDummyPassword(body.Password)
 	}
-	if failure != nil || !VerifyPassword(user.hash, body.Password) {
+	var user userRow
+	matched := false
+	for _, candidate := range candidates {
+		if VerifyPassword(candidate.hash, body.Password) {
+			user, matched = candidate, true
+			break
+		}
+	}
+	if failure != nil || !matched {
 		service.limiter.Record(ip)
 		httpx.Error(responseWriter, http.StatusUnauthorized, "error.invalid_credentials")
 		return
