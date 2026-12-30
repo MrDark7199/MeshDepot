@@ -16,7 +16,7 @@
 # sandbox, plain docker otherwise).
 set -eu
 
-image=golang:1.23-alpine
+image=golang:1.27-alpine
 volume=meshdepot-gocache
 src=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # The repository root is mounted, not just backend/: the OpenAPI drift test

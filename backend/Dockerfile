@@ -9,7 +9,7 @@
 # Refresh a digest with:  docker manifest inspect -v <image>:<tag> | grep -m1 digest
 #
 # - 1. Build the frontend (Solid.js + Vite) -----------------
-FROM node:20-alpine@sha256:afdf98210b07b586eb71fa22ba2e432e058e4cd1304d31ed60888755b8c865fb AS frontend
+FROM node:26-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS frontend
 WORKDIR /app
 COPY frontend/package.json frontend/package-lock.json ./
 # npm ci rather than npm install: it honours the lockfile exactly (npm install
@@ -20,7 +20,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # - 2. Build the Go binary (frontend is embedded via go:embed) --------
-FROM golang:1.23-alpine@sha256:a7ecaac5efda22510d8c903bdc6b19026543f1eac3317d47363680df22161bd8 AS gobuild
+FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS gobuild
 WORKDIR /src
 COPY backend/go.mod backend/go.sum ./
 RUN go mod download
@@ -38,6 +38,9 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /meshdepot ./cmd/app
 # Xvfb. The v1.44.0 tag must match the "playwright" version in
 # docker/playwright/package.json, otherwise npm downloads the browsers again
 # instead of using the ones under /ms-playwright.
+#
+# Both stay at 1.44.0 for now: the bundled Firefox behaves differently from 1.45
+# on. Check the downloads before raising it.
 FROM mcr.microsoft.com/playwright:v1.44.0-jammy@sha256:55004c458c8daa98e219628ac622c8382fb5da6c5f99279916dcbe5c404451c0
 # gosu: as root the entrypoint fixes up permissions on /data, then starts both
 # the app and the resolver as an unprivileged user. The process parses foreign
@@ -103,10 +106,10 @@ RUN ln -s "$(ls -d /ms-playwright/chromium-*/chrome-linux/chrome | head -1)" /us
 # with Firefox. Formerly a separate container; now part of this image, and the
 # app no longer starts without it (health check in cmd/app/main.go).
 WORKDIR /opt/resolver
-# No npm ci: there is no lockfile for the resolver. The playwright version is
-# pinned exactly in package.json so it matches the base image.
-COPY docker/playwright/package.json ./
-RUN npm install --omit=dev && npm cache clean --force
+# The playwright version is pinned exactly in package.json so it matches the
+# base image.
+COPY docker/playwright/package.json docker/playwright/package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
 COPY docker/playwright/server.js ./
 
 COPY --from=gobuild /meshdepot /usr/local/bin/meshdepot

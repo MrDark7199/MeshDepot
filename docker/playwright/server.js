@@ -749,4 +749,9 @@ app.post('/resolve-makerworld', limited(async (req, res) => {
 
 app.get('/health', (_, res) => res.json({ ok: true }))
 
-app.listen(PORT, HOST, () => logInfo('Server listening on ' + HOST + ':' + PORT))
+// Express 5 hands listen errors (port taken, ...) to this callback instead of
+// throwing them.
+app.listen(PORT, HOST, (err) => {
+    if (err) fatal('Cannot listen on ' + HOST + ':' + PORT + ': ' + err.message)
+    logInfo('Server listening on ' + HOST + ':' + PORT)
+})
