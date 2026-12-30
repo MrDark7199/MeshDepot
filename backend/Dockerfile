@@ -66,7 +66,7 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update \
 #
 # carlito and caladea are metric-compatible stand-ins for Calibri and Cambria,
 # dejavu covers the remaining sans requests. All from the Ubuntu archive.
-# cabextract unpacks the Microsoft archives in the next step.
+# cabextract unpacks the Microsoft archives when the container starts.
 RUN DEBIAN_FRONTEND=noninteractive apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       fonts-liberation fonts-liberation2 \
@@ -80,21 +80,16 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get update \
 # ttf-mscorefonts-installer, which downloads them from SourceForge during the
 # build - that made every rebuild a bet on a third party staying reachable.
 #
-# They are kept in their original self-extracting form because the EULA permits
-# redistribution only that way; see the README next to them. Hence cabextract
-# here instead of committing the .ttf files directly.
+# The EULA permits redistribution only in their original self-extracting form;
+# see the README next to them. The image is published, so it has to carry the
+# archives as they are: docker-entrypoint.sh unpacks them when the container
+# starts. Do not move that step back in here.
 #
-# The checksums are verified before anything is unpacked, so a corrupted or
-# swapped archive fails the build instead of silently changing the font set.
-COPY docker/fonts/msttcorefonts /tmp/msttcorefonts
-RUN cd /tmp/msttcorefonts \
- && sha256sum -c sha256sums \
- && mkdir -p /usr/share/fonts/truetype/msttcorefonts \
- && for archive in *.exe; do \
-      cabextract -L -F '*.ttf' -d /usr/share/fonts/truetype/msttcorefonts "$archive" >/dev/null; \
-    done \
- && fc-cache -f \
- && rm -rf /tmp/msttcorefonts
+# The checksums are verified here, so a corrupted or swapped archive fails the
+# build instead of silently changing the font set.
+ENV MSTTCOREFONTS_DIR=/usr/share/meshdepot/msttcorefonts
+COPY docker/fonts/msttcorefonts ${MSTTCOREFONTS_DIR}
+RUN cd "$MSTTCOREFONTS_DIR" && sha256sum -c sha256sums
 
 # rod uses the Chromium from the Playwright bundle rather than a second browser
 # from apt: one less browser in the image, and the same version pin as Firefox.

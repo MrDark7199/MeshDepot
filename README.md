@@ -178,11 +178,19 @@ One container, one volume. No database to set up, no cache server, nothing else 
 git clone <this-repo> meshdepot && cd meshdepot
 cp .env.example .env
 echo "APP_KEY=$(openssl rand -base64 32)" >> .env
-docker compose up --build -d
+docker compose up -d
 ```
 
-Then open **http://your-server:3100** and log in as `admin` / `admin` - the app asks you for a new
+Then open **http://your-server:9000** and log in as `admin` / `admin` - the app asks you for a new
 password right away.
+
+This pulls the published image, `ghcr.io/mrdark7199/meshdepot` (linux/amd64). To update:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+To run your own changes instead, build from the checkout with `docker compose up --build -d`.
 
 That is all it takes inside your own network. For a proper domain and HTTPS, put your usual reverse
 proxy in front of it - Caddy, nginx, Traefik, whatever you already run - and flip the two settings

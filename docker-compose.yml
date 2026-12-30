@@ -5,7 +5,7 @@
 #
 #   cp .env.example .env
 #   echo "APP_KEY=$(openssl rand -base64 32)" >> .env
-#   docker compose up --build -d
+#   docker compose up -d
 #
 # The app is then served on http://localhost:9000 (default admin: admin/admin -
 # it asks for a new password on the first login).
@@ -13,13 +13,17 @@
 services:
 
   app:
-    # No image is published, so the container is built from this checkout. The
-    # build compiles the Go binary and bakes the SPA into it, which is why any
-    # frontend change needs `up --build`, not just a restart.
+    # Every release is published as an image (linux/amd64). `latest` is the
+    # newest one; set MESHDEPOT_VERSION in .env to stay on a version, e.g. 1.6.0.
+    # Update with:  docker compose pull && docker compose up -d
+    image: ghcr.io/mrdark7199/meshdepot:${MESHDEPOT_VERSION:-latest}
+    # Only used to run your own changes: `docker compose up --build -d` builds
+    # from this checkout instead of pulling. The build compiles the Go binary and
+    # bakes the SPA into it, so any frontend change needs `--build`, not just a
+    # restart.
     build:
       context: .
       dockerfile: backend/Dockerfile
-    image: meshdepot:latest
     container_name: meshdepot
     restart: unless-stopped
 
