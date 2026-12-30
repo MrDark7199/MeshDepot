@@ -21,6 +21,10 @@ EULA is inside each archive. This is why the `.exe` files are committed rather
 than the extracted `.ttf` files: extracting and redistributing those would not
 be covered.
 
+The published Docker image follows the same rule: it contains the archives as
+they are, and `backend/docker-entrypoint.sh` unpacks them when a container
+starts. The build must never leave extracted `.ttf` files in the image.
+
 Do not repack, rename or modify these files.
 
 ## Provenance and verification
@@ -30,8 +34,7 @@ Debian and Ubuntu use. Every file was checked against the SHA256 list that
 `ttf-mscorefonts-installer` ships in
 `/usr/share/package-data-downloads/ttf-mscorefonts-installer`.
 
-`sha256sums` holds those hashes. The image build verifies against it before
-extracting, so a corrupted or swapped archive fails the build rather than
+`sha256sums` holds those hashes. The image build verifies against it, so a corrupted or swapped archive fails the build rather than
 silently producing a different font set.
 
 ## Updating

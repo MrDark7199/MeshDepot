@@ -1,9 +1,10 @@
 #!/bin/sh
 # Brings up the container contents in this order:
 #   1. fix permissions on /data (as root), then drop privileges
-#   2. Xvfb  - virtual X server for the resolver's headful Firefox
-#   3. node  - Firefox resolver on $PLAYWRIGHT_URL (formerly its own container)
-#   4. the app itself
+#   2. unpack the Microsoft fonts, once per container
+#   3. Xvfb  - virtual X server for the resolver's headful Firefox
+#   4. node  - Firefox resolver on $PLAYWRIGHT_URL (formerly its own container)
+#   5. the app itself
 #
 # The detour via root is necessary because /data is a volume: when an existing
 # installation is upgraded, the files there still belong to root, and a
@@ -31,6 +32,26 @@ if [ -z "$PLAYWRIGHT_TOKEN" ]; then
 	PLAYWRIGHT_TOKEN=$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')
 fi
 export PLAYWRIGHT_TOKEN
+
+# - Microsoft fonts ------------------------------
+# Unpacked here rather than in the Dockerfile: the licence lets the published
+# image carry the original archives only. It takes about a second and happens
+# once per container. Into a temporary directory first, so that an interrupted
+# start does not leave half a font set that looks complete.
+#
+# Without the fonts the app still works, only the resolver is easier to tell
+# from a real Windows browser. So a failure is reported and not fatal.
+unpack_fonts() {
+	fonts="$HOME/.local/share/fonts/msttcorefonts"
+	[ -d "$fonts" ] && return 0
+	rm -rf "$fonts.tmp"
+	mkdir -p "$fonts.tmp" || return 1
+	for archive in "$MSTTCOREFONTS_DIR"/*.exe; do
+		cabextract -q -L -F '*.ttf' -d "$fonts.tmp" "$archive" >/dev/null || return 1
+	done
+	mv "$fonts.tmp" "$fonts" && fc-cache -f "$fonts"
+}
+unpack_fonts || echo "[entrypoint] could not unpack the Microsoft fonts - continuing without them"
 
 # - Xvfb -----------------------------------
 # On some sites Cloudflare only lets a *headful* Firefox through, and that needs
