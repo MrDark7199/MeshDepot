@@ -94,7 +94,9 @@ textarea.md-input { height: auto; min-height: 96px; padding: 10px 12px; line-hei
 .md-bar > i { display: block; height: 100%; border-radius: inherit; background: var(--accent-light); transition: width .3s; }
 [data-layout='ink'] .md-bar { height: 8px; border-radius: 0; background: var(--border2); }
 [data-layout='ink'] .md-bar > i { background: var(--accent); }
-.md-spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--accent-light); border-radius: 50%; animation: spin .8s linear infinite; }
+/* One speed for every spinner, whatever its size. */
+:root { --spin: 1.4s; }
+.md-spinner { width: 32px; height: 32px; border: 3px solid var(--border); border-top-color: var(--accent-light); border-radius: 50%; animation: spin var(--spin) linear infinite; }
 
 /* - Surfaces - */
 .md-panel { background: var(--bg2); border-radius: var(--r-lg); }
@@ -118,4 +120,10 @@ textarea.md-input { height: auto; min-height: 96px; padding: 10px 12px; line-hei
   [data-layout='ink'] .md-h1 { font-size: 32px; line-height: 38px; }
   [data-layout='ink'] .md-empty { padding: 28px 20px; }
 }
-@media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; } .md-spinner { animation-duration: 2s !important; } }
+/* Reduced motion ends every animation at once. The iteration count is part of it: an
+   endless animation that is only cut to .01ms repeats that fast and flickers. The
+   spinners keep turning, since they are the only sign that something is running. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
+  .md-spinner, .md-lib-spin { animation-duration: var(--spin) !important; animation-iteration-count: infinite !important; }
+}

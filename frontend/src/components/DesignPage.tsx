@@ -1662,7 +1662,7 @@ export function DesignPage(input: DesignPageProps) {
       <Show when={stlViewUrl()} keyed>{url => (
         <StlViewerModal url={url} filename={stlViewFilename()} designName={stlViewName()} zUp={stlViewZUp()}
           title={design() ? shownName() : undefined} files={viewerFiles()}
-          headerAction={() => <Show when={slicerTarget()}>{target => <SlicerButtons plain target={target()} />}</Show>}
+          headerAction={() => <Show when={slicerTarget()}>{target => <SlicerButtons target={target()} />}</Show>}
           compareUrl={compareUrl() ?? undefined} compareLabel={compareLabel()} baseLabel={baseLabel()}
           onSaveFiles={props.isReadOnly ? undefined : files => saveViewerFiles(stlViewVersionId(), files)}
           onSaveImage={props.isReadOnly ? undefined : blob => saveViewerImage(stlViewName(), blob)}

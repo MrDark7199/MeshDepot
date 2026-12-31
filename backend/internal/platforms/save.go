@@ -227,20 +227,44 @@ func AddTags(db dbutil.Querier, userID, designID int, tags []string) {
 	}
 }
 
-// AddImages adds missing platform images by path, without touching existing or
-// manually uploaded ones, or the chosen cover. Only a design with no image at
-// all gets a cover set. A no-op on an empty list.
+// AddImages adds missing platform images, without touching existing or manually
+// uploaded ones, or the chosen cover. Only a design without a cover gets one set.
+// A no-op on an empty list.
+//
+// What is already there is recognised by content: every download is stored under a
+// new, time-stamped name, so comparing paths added the whole gallery again on each
+// update check.
 func AddImages(db *sql.DB, owner Owner, designID int, images []string) {
-	images = publishImages(owner.Layout, designID, images)
 	if len(images) == 0 {
 		return
 	}
-	var existingCount, maxSort int
-	db.QueryRow("SELECT COUNT(*), COALESCE(MAX(sort_order),0) FROM design_images WHERE design_id=?", designID).Scan(&existingCount, &maxSort)
+	existing := galleryOf(db, designID)
+	known := map[string]bool{}
+	knownPaths := map[string]bool{}
+	maxSort := 0
+	for _, image := range existing {
+		knownPaths[image.path] = true
+		maxSort = max(maxSort, image.sortOrder)
+		if hash := fileHash(owner.Layout.Abs(image.path)); hash != "" {
+			known[hash] = true
+		}
+	}
+
+	var fresh []string
 	for _, image := range images {
-		var count int
-		db.QueryRow("SELECT COUNT(*) FROM design_images WHERE design_id=? AND path=?", designID, image).Scan(&count)
-		if count > 0 {
+		if filepath.IsAbs(image) {
+			hash := fileHash(image)
+			if hash != "" && known[hash] {
+				_ = os.Remove(image)
+				continue
+			}
+			known[hash] = true
+		}
+		fresh = append(fresh, image)
+	}
+	added := publishImages(owner.Layout, designID, fresh)
+	for _, image := range added {
+		if knownPaths[image] {
 			continue
 		}
 		maxSort++
@@ -252,10 +276,15 @@ func AddImages(db *sql.DB, owner Owner, designID int, images []string) {
 	var cover sql.NullString
 	db.QueryRow("SELECT cover_path FROM designs WHERE id=?", designID).Scan(&cover)
 	if cover.String == "" {
-		first := images[0]
-		if existingCount > 0 {
+		first := ""
+		if len(existing) > 0 {
 			// Its own gallery comes first; these images were only appended to it.
-			db.QueryRow("SELECT path FROM design_images WHERE design_id=? ORDER BY sort_order ASC, created_at ASC LIMIT 1", designID).Scan(&first)
+			first = existing[0].path
+		} else if len(added) > 0 {
+			first = added[0]
+		}
+		if first == "" {
+			return
 		}
 		dbutil.ExecLogged(db, "UPDATE designs SET cover_path=? WHERE id=?", first, designID)
 		dbutil.ExecLogged(db, "UPDATE design_images SET is_cover = (path = ?) WHERE design_id = ?", first, designID)

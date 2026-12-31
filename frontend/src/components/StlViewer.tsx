@@ -132,6 +132,11 @@ export function StlViewerModal(props: StlViewerModalProps) {
   let bedGrainTextures: { normal: DynamicTexture; diffuse: DynamicTexture } | null = null
   let gridRadiusAtBuild = 0
   let sceneRadius = 0
+  let sceneCenter = Vector3.Zero()
+  /** Where the grid lies, how long its axes are, and the middle of the plate. */
+  let gridFloorY = 0
+  let gridAxisLen = 0
+  let bedMiddleY = 0
 
   const [isLoading, setIsLoading] = createSignal(true)
   /**
@@ -264,6 +269,8 @@ export function StlViewerModal(props: StlViewerModalProps) {
 
   const fileExtension = () => (props.filename || props.url.split('?')[0]).split('.').pop()?.toLowerCase() || ''
   const resizeHandler = () => engine?.resize()
+  // The wheel zooms the model. Without this the page around an embedded view scrolls along.
+  const wheelHandler = (event: WheelEvent) => event.preventDefault()
   const hoverLeaveHandler = () => measureHover?.setEnabled(false)
   const keydownHandler = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return
@@ -317,6 +324,7 @@ export function StlViewerModal(props: StlViewerModalProps) {
     const size = Math.max(max.x - min.x, max.y - min.y, max.z - min.z) || 1
     // Bounding radius around the target, used to size the depth-clip range per frame.
     sceneRadius = Math.max(max.subtract(min).length() / 2, 1)
+    sceneCenter = center.clone()
     camera.target = center
     camera.radius = size * VIEW_RADIUS_FACTOR
     camera.lowerRadiusLimit = size * 0.05
@@ -366,6 +374,8 @@ export function StlViewerModal(props: StlViewerModalProps) {
     // Coloured XYZ axes at the origin (Babylon Y is up), kept at model scale so they
     // stay a readable orientation gizmo.
     const axisLen = Math.max(span * 0.75, step * 2)
+    gridFloorY = y
+    gridAxisLen = axisLen
     // The X and Z axes run along the grid lines through the origin, so they z-fight
     // while orbiting. A hundredth of a cell separates them - relative, because a
     // fixed epsilon falls below the depth resolution once zoomed out.
@@ -511,6 +521,7 @@ export function StlViewerModal(props: StlViewerModalProps) {
     // shorter edge is invisible and stays above the resolution at every zoom.
     const lift = Math.max(Math.min(width, depth) * 0.003, 0.05)
     const topY = y - lift          // top face sits just below the model
+    bedMiddleY = topY - thickness / 2
     const bed = MeshBuilder.CreateBox('bed', { width, depth, height: thickness }, scene)
     bed.position.set(cx, topY - thickness / 2, cz)
 
@@ -1345,6 +1356,7 @@ export function StlViewerModal(props: StlViewerModalProps) {
     window.removeEventListener('resize', resizeHandler)
     window.removeEventListener('keydown', keydownHandler)
     canvasRef?.removeEventListener('pointerleave', hoverLeaveHandler)
+    canvasRef?.removeEventListener('wheel', wheelHandler)
     // A measurement nobody is waiting for any more: the viewer is closing.
     deviationWorker?.terminate()
     engine?.dispose()
@@ -1386,12 +1398,7 @@ export function StlViewerModal(props: StlViewerModalProps) {
       // interpenetrating G-code beads stop flickering. Perspective depth precision is
       // dominated by the near plane, so minZ goes as far forward as the content allows.
       if (camera && sceneRadius > 0) {
-        // Outside the bounding sphere no visible triangle can be closer than
-        // (radius - sceneRadius), so minZ may travel that far. Zooming in moves the
-        // camera into the sphere, where a percentage-based minZ would slice into the very
-        // object being inspected - hence the tiny fraction there.
-        const pad = sceneRadius * 2.5   // headroom so panning / the bed overlay never clip the front
-        camera.minZ = Math.max(camera.radius - pad, camera.radius * 0.001, 0.01)
+        camera.minZ = nearestVisibleDepth(camera)
         camera.maxZ = camera.radius * (GRID_REACH_FACTOR + 2) + sceneRadius
       }
       updateMeasureLabel()
@@ -1406,6 +1413,7 @@ export function StlViewerModal(props: StlViewerModalProps) {
     window.addEventListener('resize', resizeHandler)
     window.addEventListener('keydown', keydownHandler)
     canvasRef.addEventListener('pointerleave', hoverLeaveHandler)
+    canvasRef.addEventListener('wheel', wheelHandler, { passive: false })
 
     scene.onPointerObservable.add((info) => {
       if (!scene) return
@@ -2349,6 +2357,32 @@ export function StlViewerModal(props: StlViewerModalProps) {
     camera.beta = VIEW_BETA
     camera.radius = initialRadius
     camera.target = initialTarget.clone()
+  }
+
+  /**
+   * How far the near plane may move away from the camera without cutting into
+   * anything on screen.
+   *
+   * The model and the axes are bounded by a sphere around the model. The grid and
+   * the plate are not: they are a floor that runs on beneath the camera, so a view
+   * from the side has them far closer than the model. What counts there is the
+   * height above the floor - no point of it is nearer than that, and along the view
+   * direction it shrinks at most by the angle to the corner of the picture.
+   */
+  const nearestVisibleDepth = (view: ArcRotateCamera) => {
+    const grid = gridNodes.length > 0
+    const reach = Math.max(sceneRadius * 1.25, grid ? gridAxisLen * 1.05 + sceneRadius : 0)
+    let nearest = Vector3.Distance(view.position, sceneCenter) - reach
+    const tanHalf = Math.tan(view.fov / 2)
+    const aspect = engine ? engine.getAspectRatio(view) : 1
+    const cornerCos = 1 / Math.sqrt(1 + tanHalf * tanHalf * (1 + aspect * aspect))
+    if (grid) nearest = Math.min(nearest, Math.abs(view.position.y - gridFloorY) * cornerCos * 0.95)
+    if (bedNodes.length > 0) {
+      // Measured from the middle of the plate, less half its thickness for either face.
+      const half = Math.max(Math.min(bedW(), bedL()) * 0.02, 4) / 2
+      nearest = Math.min(nearest, (Math.abs(view.position.y - bedMiddleY) - half) * cornerCos * 0.95)
+    }
+    return Math.max(nearest, view.radius * 0.001, 0.01)
   }
 
   /**

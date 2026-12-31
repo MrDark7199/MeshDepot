@@ -1,6 +1,7 @@
-import { For, Show } from 'solid-js'
+import { Show } from 'solid-js'
 import type { StlViewerModalProps } from '../components/StlViewer'
 import { Icon } from '../components/Icon'
+import { ViewerFiles } from './ViewerFiles'
 
 export interface ViewerHeaderDeps {
   props: StlViewerModalProps
@@ -24,14 +25,7 @@ export function viewerHeader(deps: ViewerHeaderDeps) {
           <Show when={formatLabel()}><span class="md-tag">{formatLabel()}</span></Show>
         </span>
       }>
-        <nav class="md-viewer-files" aria-label={translate('tab_files')}>
-          <For each={props.files}>{file => (
-            <button class={file.active ? 'on' : ''} aria-current={file.active ? 'true' : undefined} onClick={() => { if (!file.active) file.open() }}
-              ref={element => { if (file.active) queueMicrotask(() => element.scrollIntoView({ block: 'nearest', inline: 'nearest' })) }}>
-              {file.name}
-            </button>
-          )}</For>
-        </nav>
+        <ViewerFiles files={props.files!} translate={translate} />
       </Show>
       {props.headerAction?.()}
       <button class="md-btn icon small quiet" onClick={props.onClose} aria-label={translate('btn_close')}><Icon name="close" /></button>

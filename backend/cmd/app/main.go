@@ -105,6 +105,9 @@ func main() {
 	// its own. Nothing is blocked; the numbers are what the cooldown was missing.
 	platforms.StartRequestAccounting(database, stop)
 	browserLauncher.OnRequest = platforms.RecordBrowserRequest
+	safego.Go("duplicate-images", func() {
+		platforms.RemoveDuplicateImages(database, storage.New(configuration.BasePathData))
+	})
 	cryptoHelper := crypto.New(configuration.AppKey)
 	platformDeps := platforms.Deps{DB: database, Crypto: cryptoHelper, Tor: torSupervisor, Browser: browserLauncher, Cfg: configuration}
 	registry := platforms.New(platformDeps)

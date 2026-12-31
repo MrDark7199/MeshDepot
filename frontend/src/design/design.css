@@ -142,8 +142,9 @@
 .md-design-stage .md-design-photo { height: 100%; aspect-ratio: auto; border-radius: 0; }
 .md-design-stage .md-design-photo > img { object-fit: contain; }
 .md-design-stage-seg { position: absolute; top: 12px; right: 12px; z-index: 7; background: var(--pop); }
-.md-design-side { position: sticky; top: var(--top-h); align-self: start; height: calc(100vh - var(--top-h)); overflow-y: auto; scrollbar-width: thin; padding: 16px 20px 32px; border-left: 1px solid var(--border); background: var(--bg2); }
-[data-glass] .md-design-side { top: 88px; height: calc(100vh - 104px); margin: 8px 16px 0 0; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--pop); backdrop-filter: var(--glass); }
+/* Part of the page: it scrolls along with the photos and the description. */
+.md-design-side { min-width: 0; min-height: calc(100vh - var(--top-h)); padding: 16px 20px 32px; border-left: 1px solid var(--border); background: var(--bg2); }
+[data-glass] .md-design-side { align-self: start; min-height: 0; margin: 8px 16px 0 0; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--pop); backdrop-filter: var(--glass); }
 .md-design-side .md-design-actions { margin: 0 0 12px; }
 .md-design-side .md-design-actions .md-btn:not(.icon) { flex: 1; }
 .md-design-side .md-design-head h1 { display: none; }
@@ -163,7 +164,7 @@
 [data-layout='workspace'] .md-file > .md-btn { margin-left: -6px; }
 @media (max-width: 1180px) and (min-width: 761px) {
   .md-design-desk { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .md-design-side, [data-glass] .md-design-side { position: static; height: auto; margin: 0 var(--page-x) 32px 0; border: 1px solid var(--border); border-radius: var(--r-lg); }
+  .md-design-side, [data-glass] .md-design-side { min-height: 0; margin: 0 var(--page-x) 32px 0; border: 1px solid var(--border); border-radius: var(--r-lg); }
   .md-design-center { padding-right: var(--page-x); }
   [data-layout='refined'] .md-design-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; }
   [data-layout='refined'] .md-design-facts { grid-template-columns: 1fr 1fr; }

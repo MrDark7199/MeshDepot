@@ -8,6 +8,8 @@
 /* - Title bar - */
 .md-viewer-top { display: flex; align-items: center; gap: 16px; height: 64px; flex: none; padding: 0 24px; background: var(--bg); border-bottom: 1px solid var(--border); }
 .md-viewer-back { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 34%; height: 40px; padding: 0 4px; border: 0; background: none; color: var(--text); font: 600 15px/20px var(--font-ui); cursor: pointer; }
+.md-viewer-strip { flex: 1; min-width: 0; display: flex; align-items: center; gap: 4px; }
+.md-viewer-files-step { flex: none; }
 .md-viewer-files { flex: 1; min-width: 0; display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .md-viewer-files button { height: 32px; flex: none; max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0 12px; border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font: 500 14px/20px var(--font-ui); cursor: pointer; outline-offset: -2px; }
 .md-viewer-files button:hover { color: var(--text); }
@@ -44,6 +46,8 @@
 .md-viewer-panel section + section { margin-top: 24px; }
 .md-viewer-panel h3 { margin-bottom: 8px; }
 .md-viewer-panel-close { position: absolute; top: 10px; right: 10px; }
+/* As tall as the close button beside it, plus a gap, so that its hover stays clear of the plates. */
+.md-viewer .md-viewer-panel-close + section > h3 { min-height: 32px; margin: 0; }
 .md-viewer-line { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; }
 .md-viewer-line .md-bar, .md-viewer-line > input[type=range] { flex: 1; min-width: 0; }
 .md-viewer-line h3 { margin: 0; }
@@ -61,10 +65,11 @@ section ~ section > .md-viewer-line:first-child { padding-right: 0 !important; }
 .md-viewer-plates { display: flex; flex-wrap: wrap; gap: 8px; }
 .md-viewer-plates button { display: flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; padding: 0 12px; border: 0; border-radius: var(--r-sm); background: var(--bg4); color: var(--text2); font: 500 13px/20px var(--font-ui); cursor: pointer; }
 .md-viewer-plates button.on { background: var(--text); color: var(--bg); }
-.md-viewer-plates.pictures { display: grid; grid-template-columns: 1fr 1fr; }
+/* minmax: a long plate name is cut off instead of widening its column past the panel. */
+.md-viewer-plates.pictures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .md-viewer-plates.pictures button { flex-direction: column; align-items: stretch; padding: 8px; text-align: left; }
 .md-viewer-plates img { width: 100%; aspect-ratio: 1; object-fit: contain; }
-.md-viewer-dots { display: flex; gap: 3px; }
+.md-viewer-dots { display: flex; flex-wrap: wrap; gap: 3px; }
 .md-viewer-dots i { width: 11px; height: 11px; border-radius: 50%; border: 1px solid var(--border2); }
 .md-viewer-colors { display: flex; flex-wrap: wrap; gap: 10px; }
 .md-viewer input[type=color] { width: 28px; height: 28px; flex: none; padding: 0; border: 1px solid var(--border2); border-radius: 50%; background: none; overflow: hidden; cursor: pointer; }
@@ -75,6 +80,7 @@ section ~ section > .md-viewer-line:first-child { padding-right: 0 !important; }
 [data-layout='ink'] .md-viewer input[type=range] { accent-color: var(--accent); }
 [data-glass] :is(.md-viewer-panel, .md-viewer-tools, .md-viewer-hint) { background: var(--panel-glass); backdrop-filter: blur(16px); }
 [data-layout='ink'] .md-viewer-panel { border: 3px solid var(--strong); font-size: 16px; }
+[data-layout='ink'] .md-viewer .md-viewer-panel-close + section > h3 { min-height: 44px; }
 [data-layout='ink'] .md-viewer input[type=color] { width: 40px; height: 40px; border-radius: 0; border: 3px solid var(--strong); }
 [data-layout='ink'] .md-viewer-plates button { border: 1px solid var(--border2); background: none; font-family: var(--font-label); }
 [data-layout='ink'] .md-viewer-plates button.on { background: var(--text); color: var(--on-strong); }
@@ -132,6 +138,8 @@ section ~ section > .md-viewer-line:first-child { padding-right: 0 !important; }
 @media (max-width: 760px) {
   .md-viewer-top { height: 56px; padding: 0 8px; gap: 4px; }
   .md-viewer-back { max-width: none; flex: 1; }
+  .md-viewer-strip { display: contents; }
+  .md-viewer-top .md-viewer-files-step { display: none; }
   .md-viewer-files { position: absolute; top: 56px; left: 0; right: 0; z-index: 7; padding: 8px; }
   .md-viewer-files button { height: 40px; background: var(--pop); color: var(--text2); max-width: 70vw; }
   .md-viewer-top .md-btn.primary { display: none; }
@@ -142,6 +150,7 @@ section ~ section > .md-viewer-line:first-child { padding-right: 0 !important; }
   .md-viewer-tools button span, .md-viewer-hint { display: none; }
   .md-viewer-panel { inset: auto 0 0; z-index: 8; width: auto; max-height: 62%; border-radius: var(--r-lg) var(--r-lg) 0 0; padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
   .md-viewer-panel-close { width: 44px !important; height: 44px !important; top: 6px; right: 6px; }
+  .md-viewer .md-viewer-panel-close + section > h3 { min-height: 40px; }
   .md-viewer-line { min-height: 44px; }
   .md-viewer-status, .md-viewer-compare { width: max-content; bottom: 72px; }
   .md-viewer-compare { width: calc(100% - 24px); }
