@@ -166,3 +166,23 @@ func TestWriteFileCreatesMissingDirectories(t *testing.T) {
 		t.Fatalf("file not written: %v", failure)
 	}
 }
+
+func TestRemoveTakesOneAccountOnly(t *testing.T) {
+	layout := New(t.TempDir())
+	for _, id := range []string{"one", "two"} {
+		if failure := WriteFile(filepath.Join(layout.User(id).Root(), "a"), []byte("a")); failure != nil {
+			t.Fatal(failure)
+		}
+	}
+	for _, id := range []string{"", ".", "..", "../user", "one/..", `one\..`} {
+		if layout.User(id).Remove() == nil {
+			t.Errorf("%q was accepted", id)
+		}
+	}
+	if failure := layout.User("one").Remove(); failure != nil {
+		t.Fatal(failure)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(layout.Root(), "user")); len(entries) != 1 || entries[0].Name() != "two" {
+		t.Fatalf("what is left: %v", entries)
+	}
+}

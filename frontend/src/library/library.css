@@ -105,6 +105,8 @@
 .md-lib-card { position: relative; min-width: 0; background: var(--bg2); border-radius: 10px; }
 .md-lib-cover { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 10px 10px 0 0; background: var(--bg4); }
 .md-lib-cover img, .md-lib-row .thumb img, .md-lib-preview img, .md-lib-four img, .md-lib-thumbs img, .md-lib-hero img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* Where there is room for it, the whole picture: a portrait photo loses its subject otherwise. */
+.md-lib-card .md-lib-cover img, .md-lib-preview img, .md-lib-hero .photo img { object-fit: contain; }
 .md-lib-nocover { width: 100%; height: 100%; display: grid; place-items: center; background: var(--bg4); color: var(--muted); }
 .md-lib-card-text { padding: 10px 12px 12px; }
 .md-lib-name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font: 600 15px/20px var(--font-ui); text-decoration: none; }
@@ -184,7 +186,7 @@ a.md-lib-name:focus-visible { outline: none; }
 .md-lib-job .address { display: block; color: var(--muted); font-size: 13px; line-height: 18px; }
 .md-lib-job .reason { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin-top: 6px; color: var(--danger); font-size: 13px; line-height: 18px; overflow-wrap: anywhere; }
 .md-lib-job-acts { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 12px 12px; }
-.md-lib-job-acts .md-btn { white-space: normal; height: auto; min-height: 32px; }
+.md-lib-job-acts .md-btn { max-width: 100%; white-space: normal; height: auto; min-height: 32px; }
 [data-layout='ink'] .md-lib-job-acts .md-btn { min-height: 40px; }
 :is([data-layout='workspace'], [data-layout='gallery']) .md-lib-job.md-lib-card .md-lib-job-acts { padding: 8px 0 0; }
 [data-layout='gallery'] .md-lib-job.md-lib-card .md-lib-card-text { padding: 10px 0 0; }

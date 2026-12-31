@@ -7,8 +7,8 @@
 #   echo "APP_KEY=$(openssl rand -base64 32)" >> .env
 #   docker compose up -d
 #
-# The app is then served on http://localhost:9000 (default admin: admin/admin -
-# it asks for a new password on the first login).
+# The app is then served on http://localhost:9000. Open it right away: the first
+# visitor chooses the name and password of the administrator.
 
 services:
 
@@ -123,10 +123,15 @@ services:
       # PLAYWRIGHT_TOKEN to match it.
       - PLAYWRIGHT_URL=http://127.0.0.1:${RESOLVER_PORT:-9001}
 
-      # The bundled Tor daemon: SOCKS5 proxy and control port. Only Printables
-      # downloads use them. The defaults deliberately avoid Tor's usual
-      # 9050/9051, which would collide with a Tor already running on the host.
-      - TOR_SOCKS_ADDR=127.0.0.1:${TOR_SOCKS_PORT:-9002}
+      # The bundled Tor daemon: SOCKS5 proxy and control port. Used for the files
+      # and collections of Printables, the collections of MakerWorld and Thangs,
+      # and as a second way where Printables or Thingiverse cannot be reached
+      # directly. The defaults deliberately avoid Tor's usual 9050/9051, which
+      # would collide with a Tor already running on the host.
+      #
+      # To run without Tor, delete both lines or put an empty `TOR_SOCKS_PORT=`
+      # into .env. Tor is then not started and everything goes out directly.
+      - TOR_SOCKS_ADDR=127.0.0.1:${TOR_SOCKS_PORT-9002}
       - TOR_CONTROL_ADDR=127.0.0.1:${TOR_CONTROL_PORT:-9003}
 
       # How long the MakerWorld resolver keeps its warm Firefox alive with no

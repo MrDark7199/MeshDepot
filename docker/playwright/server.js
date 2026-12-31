@@ -232,8 +232,10 @@ app.post('/resolve/myminifactory', limited(async (req, res) => {
             // navigation (goto rejects); we only need the captured 302 Location.
             await page.goto(dlUrl, { waitUntil: 'commit', timeout: 30000 }).catch(() => {})
             await page.waitForTimeout(1200)
-            if (pendingLoc) logDebug('mmf-resolve: ' + dlUrl + ' -> ok')
-            else logWarn('mmf-resolve: ' + dlUrl + ' -> no download URL captured')
+            // Without the query: it carries the account's API key.
+            const shownUrl = String(dlUrl).split(/[?#]/)[0]
+            if (pendingLoc) logDebug('mmf-resolve: ' + shownUrl + ' -> ok')
+            else logWarn('mmf-resolve: ' + shownUrl + ' -> no download URL captured')
             resolved.push({ url: dlUrl, s3: pendingLoc })
         }
 

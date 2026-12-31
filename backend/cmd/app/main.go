@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"meshdepot/internal/activity"
 	"meshdepot/internal/api"
 	"meshdepot/internal/auth"
 	"meshdepot/internal/browser"
@@ -90,15 +91,20 @@ func main() {
 	defer cancel()
 	stop := make(chan struct{})
 
-	// Non-fatal: without Tor only the tor-dependent downloads stop working.
-	torSupervisor := tor.New(configuration.TorBin)
-	safego.Go("tor-supervisor", func() {
-		if failure := torSupervisor.Start(ctx); failure != nil {
-			logx.Warnf("[tor] not started: %v (platform downloads via Tor disabled)", failure)
-		} else {
-			logx.Infof("[tor] ready")
-		}
-	})
+	// nil when Tor is switched off: the platforms then go out directly.
+	var torSupervisor *tor.Supervisor
+	if tor.Enabled() {
+		torSupervisor = tor.New(configuration.TorBin)
+		safego.Go("tor-supervisor", func() {
+			if failure := torSupervisor.Start(ctx); failure != nil {
+				logx.Warnf("[tor] not started: %v (the platforms are asked directly)", failure)
+			} else {
+				logx.Infof("[tor] ready")
+			}
+		})
+	} else {
+		logx.Infof("[tor] switched off (TOR_SOCKS_ADDR is not set)")
+	}
 
 	browserLauncher := browser.New(configuration.ChromiumBin)
 	// Counts every outbound request, including the ones a browser page pulls in on
@@ -107,6 +113,9 @@ func main() {
 	browserLauncher.OnRequest = platforms.RecordBrowserRequest
 	safego.Go("duplicate-images", func() {
 		platforms.RemoveDuplicateImages(database, storage.New(configuration.BasePathData))
+	})
+	safego.Go("print-details", func() {
+		platforms.FillPrintDetails(ctx, database, storage.New(configuration.BasePathData))
 	})
 	cryptoHelper := crypto.New(configuration.AppKey)
 	platformDeps := platforms.Deps{DB: database, Crypto: cryptoHelper, Tor: torSupervisor, Browser: browserLauncher, Cfg: configuration}
@@ -129,6 +138,10 @@ func main() {
 	// be forty messages. The SMTP password is stored encrypted.
 	backgroundScheduler.SendMailDigest = func() { maildigest.Send(database, cryptoHelper) }
 	backgroundScheduler.MailDigestInterval = maildigest.Interval
+	backgroundScheduler.CheckServerStorage = func() {
+		free, total := storage.DiskSpace(configuration.BasePathData)
+		notify.ServerStorageNearlyFull(database, free, total)
+	}
 	backgroundScheduler.Heartbeat = heartbeats
 	backgroundScheduler.Start(stop)
 	logx.Infof("[worker] download/sync workers + scheduler started")
@@ -136,6 +149,7 @@ func main() {
 	authService := auth.New(database, cryptoHelper, configuration.AppHTTPS)
 	server := api.New(database, authService, cryptoHelper, configuration, registry, platformDeps)
 	server.Health = heartbeats
+	server.CancelJob = queueWorker.Cancel
 	releases := version.NewChecker()
 	releases.Start(stop)
 	server.Releases = releases
@@ -204,14 +218,14 @@ func validateConfig(configuration config.Config) error {
 // jobProcess is the worker's Process: an import becomes a new design, an update
 // a new version of the design it names. Everything around the two - claiming,
 // cooldown, retries, the anti-bot pause - is the worker's and the same for both.
-func jobProcess(database *sql.DB, configuration config.Config, registry platforms.Registry) func(worker.Job) (int, error) {
+func jobProcess(database *sql.DB, configuration config.Config, registry platforms.Registry) func(context.Context, worker.Job) (int, error) {
 	importDesign := importProcess(database, configuration, registry)
 	updateDesign := updateProcess(database, configuration, registry)
-	return func(job worker.Job) (int, error) {
+	return func(ctx context.Context, job worker.Job) (int, error) {
 		if job.Kind == jobqueue.KindUpdate {
-			return job.DesignID, updateDesign(job)
+			return job.DesignID, updateDesign(ctx, job)
 		}
-		return importDesign(job)
+		return importDesign(ctx, job)
 	}
 }
 
@@ -227,59 +241,130 @@ func stepWriter(database *sql.DB, jobID int) func(step string, current, total in
 	}
 }
 
+// storageLeft is asked before a download, not after: a job that cannot be kept
+// should not fetch gigabytes first. The message is permanent, so the queue
+// reports it once rather than retrying against a limit that will not move on its
+// own.
+func storageLeft(database *sql.DB, userID int) error {
+	usage := quota.Of(database, userID)
+	// Unknown is deliberately not permanent: the figures could not be read, which
+	// is a reason to try again later, not to burn the job against a limit nobody
+	// has seen.
+	if usage.Unknown {
+		return errors.New("error.storage_check_failed:Your storage use could not be checked just now. " +
+			"The download stays in the queue and is tried again.")
+	}
+	if usage.Exceeded() {
+		return errors.New("error.storage_quota_exceeded:Your storage limit is reached. " +
+			"Delete designs or versions you no longer need, or ask an administrator for more space.")
+	}
+	return nil
+}
+
 // importProcess resolves the downloader, downloads, and saves into the library.
-func importProcess(database *sql.DB, configuration config.Config, registry platforms.Registry) func(worker.Job) (int, error) {
-	return func(job worker.Job) (int, error) {
+func importProcess(database *sql.DB, configuration config.Config, registry platforms.Registry) func(context.Context, worker.Job) (int, error) {
+	return func(ctx context.Context, job worker.Job) (int, error) {
+		if job.Platform == platforms.SharedLinkPlatform {
+			return importShared(ctx, database, configuration, job)
+		}
 		downloader := registry.Get(job.Platform)
 		if downloader == nil {
 			return 0, errors.New("error.unsupported_url")
 		}
-		// Before the download, not after: a job that cannot be kept should not fetch
-		// gigabytes first. The message is permanent, so the queue reports it once rather
-		// than retrying against a limit that will not move on its own.
-		usage := quota.Of(database, job.UserID)
-		// Unknown is deliberately not permanent: the figures could not be read,
-		// which is a reason to try again later, not to burn the job against a
-		// limit nobody has seen.
-		if usage.Unknown {
-			return 0, errors.New("error.storage_check_failed:Your storage use could not be checked just now. " +
-				"The download stays in the queue and is tried again.")
-		}
-		if usage.Exceeded() {
-			return 0, errors.New("error.storage_quota_exceeded:Your storage limit is reached. " +
-				"Delete designs or versions you no longer need, or ask an administrator for more space.")
+		if failure := storageLeft(database, job.UserID); failure != nil {
+			return 0, failure
 		}
 		owner := platforms.Owner{ID: job.UserID, Layout: storage.New(configuration.BasePathData).User(job.UserPublicID)}
 		writeStep := stepWriter(database, job.ID)
-		result, failure := downloader.Download(job.SourceURL, owner, func(step, _ string, current, total int) {
+		result, failure := downloader.Download(ctx, job.SourceURL, owner, func(step, _ string, current, total int) {
+			activity.Touch(ctx)
 			writeStep(step, current, total)
 		})
 		if failure != nil {
+			return 0, failure
+		}
+		documents := loadDocuments(ctx, database, owner, 0, &result, writeStep)
+		if failure := activity.Commit(ctx); failure != nil {
 			return 0, failure
 		}
 		designID, failure := platforms.SaveDownload(database, owner, job.Platform, job.SourceURL, result)
 		if failure != nil {
 			return 0, failure
 		}
+		storeDocuments(database, owner, designID, documents)
+		platforms.NoteMissing(database, designID, result.Missing)
 		platforms.ResolvePendingCollections(database, job.UserID, job.Platform, result.SourceID, designID)
-		// Fail-safe and a no-op when translation_enabled=0: translation must never break
-		// the download.
-		var description *string
-		if result.Description != "" {
-			description = &result.Description
-		}
-		translate.New(database).ApplyToDesign(designID, result.Name, description, true)
-		// After the design is stored, so the figure the member is told about is the one
-		// they can go and look at.
-		notify.StorageNearlyFull(database, job.UserID)
-		return designID, nil
+		afterImport(database, job.UserID, designID, result)
+		return designID, interruption(result)
 	}
+}
+
+// importShared fetches a design another MeshDepot shares by link.
+func importShared(ctx context.Context, database *sql.DB, configuration config.Config, job worker.Job) (int, error) {
+	if failure := storageLeft(database, job.UserID); failure != nil {
+		return 0, failure
+	}
+	owner := platforms.Owner{ID: job.UserID, Layout: storage.New(configuration.BasePathData).User(job.UserPublicID)}
+	writeStep := stepWriter(database, job.ID)
+	designID, result, failure := platforms.ImportShared(ctx, database, owner, job.SourceURL, func(step, _ string, current, total int) {
+		activity.Touch(ctx)
+		writeStep(step, current, total)
+	})
+	if failure != nil {
+		return 0, failure
+	}
+	afterImport(database, job.UserID, designID, result)
+	return designID, nil
+}
+
+// afterImport does what follows once an imported design is stored.
+func afterImport(database *sql.DB, userID, designID int, result platforms.Result) {
+	// Fail-safe and a no-op when translation_enabled=0: translation must never break
+	// the download.
+	var description *string
+	if result.Description != "" {
+		description = &result.Description
+	}
+	translate.New(database).ApplyToDesign(designID, result.Name, description, true)
+	// After the design is stored, so the figure the member is told about is the one
+	// they can go and look at.
+	notify.StorageNearlyFull(database, userID)
+}
+
+// loadDocuments fetches the guides beside the files; what fails counts as missing.
+func loadDocuments(ctx context.Context, database *sql.DB, owner platforms.Owner, designID int, result *platforms.Result,
+	writeStep func(string, int, int)) []platforms.Document {
+	fetched, failed := platforms.FetchDocuments(ctx, database, owner, designID, result.Documents,
+		func(step, _ string, current, total int) {
+			activity.Touch(ctx)
+			writeStep(step, current, total)
+		})
+	for _, document := range failed {
+		result.Missing = append(result.Missing, document.Name)
+	}
+	return fetched
+}
+
+// storeDocuments never fails a job: the design itself is stored by now, and the
+// next update check loads the documents again.
+func storeDocuments(database *sql.DB, owner platforms.Owner, designID int, documents []platforms.Document) {
+	if failure := platforms.SaveDocuments(database, owner, designID, documents); failure != nil {
+		logx.Errorf("[documents] design %d: %v", designID, failure)
+	}
+}
+
+// interruption tells the worker about a platform that stopped answering half way.
+func interruption(result platforms.Result) error {
+	if result.Interrupted == "" {
+		return nil
+	}
+	return &platforms.InterruptedError{Reason: result.Interrupted}
 }
 
 // updateProcess reloads a design from its source_url and stores it as a new
 // version. "Unchanged" counts as done.
-func updateProcess(database *sql.DB, configuration config.Config, registry platforms.Registry) func(worker.Job) error {
-	return func(job worker.Job) error {
+func updateProcess(database *sql.DB, configuration config.Config, registry platforms.Registry) func(context.Context, worker.Job) error {
+	return func(ctx context.Context, job worker.Job) error {
 		var sourceURL, name string
 		failure := database.QueryRow(
 			"SELECT COALESCE(source_url,''), COALESCE(name,'') FROM designs WHERE id=? AND user_id=? LIMIT 1",
@@ -287,6 +372,10 @@ func updateProcess(database *sql.DB, configuration config.Config, registry platf
 		).Scan(&sourceURL, &name)
 		if failure != nil || sourceURL == "" {
 			return errors.New("error.unsupported_url")
+		}
+		// Before the mark, so the design is due again as soon as there is room.
+		if failure := storageLeft(database, job.UserID); failure != nil {
+			return failure
 		}
 		// Marked right away, or the auto-sync re-pulls this design every 10 min whether
 		// or not the attempt succeeds.
@@ -301,37 +390,23 @@ func updateProcess(database *sql.DB, configuration config.Config, registry platf
 		}
 		writeStep := stepWriter(database, job.ID)
 		owner := platforms.Owner{ID: job.UserID, Layout: storage.New(configuration.BasePathData).User(job.UserPublicID)}
-		result, failure := downloader.Download(sourceURL, owner, func(step, _ string, current, total int) {
+		result, failure := downloader.Download(ctx, sourceURL, owner, func(step, _ string, current, total int) {
+			activity.Touch(ctx)
 			writeStep(step, current, total)
 		})
 		if failure != nil {
+			if platforms.SourceGone(failure.Error()) {
+				dbutil.ExecLogged(database, "UPDATE designs SET source_deleted=1 WHERE id=?", job.DesignID)
+			}
 			return failure
 		}
+		documents := loadDocuments(ctx, database, owner, job.DesignID, &result, writeStep)
+		if failure := activity.Commit(ctx); failure != nil {
+			return failure
+		}
+		dbutil.ExecLogged(database, "UPDATE designs SET source_deleted=0 WHERE id=? AND source_deleted<>0", job.DesignID)
 
-		// Always refreshed, whether or not new files are added.
-		translator := translate.New(database)
-		var description *string
-		if result.Description != "" {
-			description = &result.Description
-		}
-		if translator.Enabled() {
-			// The canonical fields hold the EN translation and must not be overwritten with
-			// the raw platform text. Compared against the stored originals.
-			originalName := translator.OriginalOf(job.DesignID, "name")
-			originalDescription := translator.OriginalOf(job.DesignID, "description")
-			if originalName != result.Name || originalDescription != result.Description {
-				translator.ApplyToDesign(job.DesignID, result.Name, description, true)
-			}
-			if _, failure := database.Exec("UPDATE designs SET author=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-				nullIfEmpty(result.Author), job.DesignID); failure != nil {
-				logx.Errorf("[sync] design %d: refreshed metadata was not stored: %v", job.DesignID, failure)
-			}
-		} else {
-			if _, failure := database.Exec("UPDATE designs SET description=?, author=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-				nullIfEmpty(result.Description), nullIfEmpty(result.Author), job.DesignID); failure != nil {
-				logx.Errorf("[sync] design %d: refreshed metadata was not stored: %v", job.DesignID, failure)
-			}
-		}
+		refreshMetadata(database, job.DesignID, result)
 		platforms.AddTags(database, job.UserID, job.DesignID, result.Tags)
 		platforms.AddImages(database, owner, job.DesignID, result.AllImages)
 
@@ -342,14 +417,22 @@ func updateProcess(database *sql.DB, configuration config.Config, registry platf
 		if failure != nil {
 			return failure
 		}
+		storeDocuments(database, owner, job.DesignID, documents)
+		if !result.MissingArchive {
+			platforms.NoteMissing(database, job.DesignID, result.Missing)
+		}
 		// Noted during the library sync, and resolved whether or not the version changed.
 		platforms.ResolvePendingCollections(database, job.UserID, platform, result.SourceID, job.DesignID)
 		if changed {
 			designID := job.DesignID
-			notify.User(database, job.UserID, "sync_update", "Update downloaded: "+name,
-				"Version "+newVersion+" with "+strconv.Itoa(fileCount)+" file(s) saved.", &designID)
+			body := "Version " + newVersion + " with " + strconv.Itoa(fileCount) + " file(s) saved."
+			if missing := platforms.MissingFiles(database, designID); len(missing) > 0 {
+				body += "\n" + platforms.DescribeMissing(missing)
+			}
+			notify.User(database, job.UserID, "sync_update", "Update downloaded: "+name, body, &designID)
+			notify.StorageNearlyFull(database, job.UserID)
 		}
-		return nil
+		return interruption(result)
 	}
 }
 

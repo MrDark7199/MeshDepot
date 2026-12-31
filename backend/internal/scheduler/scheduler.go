@@ -23,6 +23,8 @@ type Scheduler struct {
 	// SendMailDigest is injected, so the scheduler does not depend on the mail stack.
 	SendMailDigest     func()
 	MailDigestInterval time.Duration
+	// CheckServerStorage is injected and runs with every auto-sync tick.
+	CheckServerStorage func()
 	// Heartbeat is wired by main.go; nil elsewhere, which the registry tolerates.
 	Heartbeat *health.Registry
 }
@@ -49,7 +51,12 @@ func (scheduler *Scheduler) Start(stop <-chan struct{}) {
 		})
 	})
 	safego.Go("scheduler.auto-sync", func() {
-		scheduler.loop(stop, health.SchedulerAuto, scheduler.AutoSyncInterval, func() { scheduler.autoSyncEnqueue() })
+		scheduler.loop(stop, health.SchedulerAuto, scheduler.AutoSyncInterval, func() {
+			scheduler.autoSyncEnqueue()
+			if scheduler.CheckServerStorage != nil {
+				scheduler.CheckServerStorage()
+			}
+		})
 	})
 	// Only when mail is wired at all: a deployment without it should not carry a
 	// loop that wakes up to find nothing to do.
@@ -118,34 +125,49 @@ func (scheduler *Scheduler) designUpdateSettings() (enabled bool, minDays int) {
 // autoSyncEnqueue takes designs whose last check is older than their owner's
 // interval and that are not already queued. The interval is per design, not per
 // run. Members who switched updates off are skipped, and nobody checks more often
-// than the server-wide floor.
+// than the server-wide floor - except that a design with files missing is tried
+// again after a day, for the first few days. Members over their storage limit are skipped as
+// well: a check that may not store anything only costs requests.
 func (scheduler *Scheduler) autoSyncEnqueue() int {
 	enabled, minDays := scheduler.designUpdateSettings()
 	if !enabled {
 		return 0
 	}
+	// Left out in the query, not afterwards: the batch is small, and one held-up
+	// platform with enough designs would fill all of it every time. Its designs stay
+	// due and come back once it is free.
+	args := []any{minDays}
+	suspended := ""
+	for _, state := range queuestate.Active(scheduler.DB, time.Now()) {
+		suspended += ",?"
+		args = append(args, state.Platform)
+	}
 	rows, failure := scheduler.DB.Query(`
-		SELECT d.id, d.user_id, COALESCE(d.source_platform, '') FROM designs d
+		SELECT d.id, d.user_id FROM designs d
 		LEFT JOIN notification_prefs np ON np.user_id = d.user_id
 		WHERE d.source_url IS NOT NULL AND d.source_url != ''
 		  AND (np.user_id IS NULL OR np.sync_min_age_days IS NOT NULL)
 		  AND (d.last_synced_at IS NULL
+		       OR (d.missing_files <> '' AND d.missing_since > datetime('now', '-4 days')
+		           AND d.last_synced_at < datetime('now', '-1 day'))
 		       OR d.last_synced_at < datetime('now', '-' || MAX(COALESCE(np.sync_min_age_days, 0), ?) || ' days'))
 		  AND NOT EXISTS (SELECT 1 FROM job_queue jq WHERE jq.kind = 'update' AND jq.design_id = d.id
 		                  AND jq.status IN ('pending','running'))
+		  AND COALESCE(d.source_platform, '') NOT IN (''`+suspended+`)
+		  AND d.user_id NOT IN (
+		      SELECT u.id FROM users u WHERE u.storage_quota_bytes > 0 AND u.storage_quota_bytes <= (
+		          SELECT COALESCE(SUM(df.size_bytes), 0) FROM design_files df
+		          JOIN designs owned ON owned.id = df.design_id WHERE owned.user_id = u.id))
 		ORDER BY d.last_synced_at IS NOT NULL, d.last_synced_at ASC
-		LIMIT ?`, minDays, autoSyncBatch)
+		LIMIT ?`, append(args, autoSyncBatch)...)
 	if failure != nil {
 		return 0
 	}
-	type dueDesign struct {
-		designID, userID int
-		platform         string
-	}
+	type dueDesign struct{ designID, userID int }
 	var due []dueDesign
 	for rows.Next() {
 		var design dueDesign
-		if rows.Scan(&design.designID, &design.userID, &design.platform) == nil {
+		if rows.Scan(&design.designID, &design.userID) == nil {
 			due = append(due, design)
 		}
 	}
@@ -154,14 +176,7 @@ func (scheduler *Scheduler) autoSyncEnqueue() int {
 	rows.Close()
 
 	queued := 0
-	now := time.Now()
 	for _, design := range due {
-		// A platform that is paused or has turned the server away is left out of
-		// this round. Its designs stay due and come back once it is free, instead
-		// of piling up as checks nobody may run.
-		if design.platform != "" && queuestate.Suspended(scheduler.DB, design.platform, now) {
-			continue
-		}
 		if added, failure := jobqueue.EnqueueUpdate(scheduler.DB, design.userID, design.designID, true); failure == nil && added {
 			queued++
 		}

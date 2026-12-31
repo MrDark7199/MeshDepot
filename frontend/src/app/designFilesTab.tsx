@@ -31,8 +31,9 @@ export interface DesignFilesTabDeps {
   stageEntry?: (fileVersionId: number, entry: DesignFileEntry) => void
   expandedVersionIds: () => Set<number>
   setExpandedVersionIds: Setter<Set<number>>
-  collapsedFolders: () => Set<string>
-  setCollapsedFolders: Setter<Set<string>>
+  /** The folders that are open. All of them start folded. */
+  openFolders: () => Set<string>
+  setOpenFolders: Setter<Set<string>>
   openAddFiles: (fileVersionId: number) => void
   /** Opens the 3D viewer with both fassungen of one file in it. */
   compareInViewer: (olderVersionId: number, olderEntry: DesignFileEntry,
@@ -86,7 +87,7 @@ function versionMenu(deps: DesignFilesTabDeps, version: DesignFile): MenuGroup[]
 /** The files of a design: the version in use first, the older ones folded away. */
 export function designFiles(deps: DesignFilesTabDeps) {
   const { props, translate, lang, fileVersions, currentVersion, isLoadingFiles, openUploadVersion, openPrints,
-    slicerEntryId, stagedEntryId, stageEntry, expandedVersionIds, setExpandedVersionIds, collapsedFolders, setCollapsedFolders,
+    slicerEntryId, stagedEntryId, stageEntry, expandedVersionIds, setExpandedVersionIds, openFolders, setOpenFolders,
     openRenameFolder, moveEntryToFolder, reorderEntries, askDeleteFolder, deleteFileEntry,
     showEntryInViewer, isGcodeFile, isResinFile, isResinViewable, gcodeSummary } = deps
   const { layout } = useTheme()
@@ -248,8 +249,8 @@ export function designFiles(deps: DesignFilesTabDeps) {
       </li>
     )
 
-    const isFolded = (folder: string) => collapsedFolders().has(folderKeyOf(fileVersion.id, folder))
-    const toggleFolder = (folder: string) => setCollapsedFolders(currentSet => {
+    const isFolded = (folder: string) => !openFolders().has(folderKeyOf(fileVersion.id, folder))
+    const toggleFolder = (folder: string) => setOpenFolders(currentSet => {
       const key = folderKeyOf(fileVersion.id, folder)
       const nextSet = new Set(currentSet)
       if (nextSet.has(key)) nextSet.delete(key); else nextSet.add(key)
@@ -277,7 +278,7 @@ export function designFiles(deps: DesignFilesTabDeps) {
                 </Show>
               </div>
             </Show>
-            <Show when={inFolder[folder].length === 0 && (folder !== '' || hasFolders)}><p class="md-folder-empty">{translate('label_folder_empty')}</p></Show>
+            <Show when={inFolder[folder].length === 0 && (folder !== '' ? !isFolded(folder) : hasFolders)}><p class="md-folder-empty">{translate('label_folder_empty')}</p></Show>
             <Show when={folder === '' || !isFolded(folder)}>
               <ul><For each={inFolder[folder]}>{entry => row(entry, folder)}</For></ul>
             </Show>

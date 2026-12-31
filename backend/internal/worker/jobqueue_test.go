@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -42,7 +43,7 @@ func TestUpdateCheckTurnedAwayPausesThePlatform(t *testing.T) {
 	database.Exec("INSERT OR REPLACE INTO app_settings (key, value) VALUES ('queue_block_threshold', '1')")
 	id := enqueueUpdate(t, database, 5, "makerworld", true)
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		return 0, errors.New("error.makerworld_captcha:MakerWorld blocked the download")
 	}, func(string) int { return 0 })
 	queueWorker.RunOnce()
@@ -64,7 +65,7 @@ func TestPausedPlatformHoldsUpdatesAndImportsAlike(t *testing.T) {
 	queuestate.Block(database, "makerworld", time.Now().Add(time.Hour), "captcha", time.Now())
 
 	ran := 0
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { ran++; return 6, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { ran++; return 6, nil }, func(string) int { return 0 })
 	queueWorker.RunOnce()
 	queueWorker.RunOnce()
 
@@ -84,7 +85,7 @@ func TestUpdateCheckIsTriedThreeTimes(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueueUpdate(t, database, 7, "printables", false)
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, errors.New("network boom") },
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 0, errors.New("network boom") },
 		func(string) int { return 0 })
 	for attempt := 1; attempt < MaxRetries; attempt++ {
 		queueWorker.RunOnce()
@@ -107,7 +108,7 @@ func TestRequestedJobsGoBeforeAutomaticOnes(t *testing.T) {
 	asked := enqueue(t, database, "printables")
 
 	var first Job
-	queueWorker := NewQueueWorker(database, func(job Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(_ context.Context, job Job) (int, error) {
 		if first.ID == 0 {
 			first = job
 		}
@@ -125,7 +126,7 @@ func TestUpdateCheckKeepsItsDesign(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueueUpdate(t, database, 11, "printables", false)
 
-	queueWorker := NewQueueWorker(database, func(job Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(_ context.Context, job Job) (int, error) {
 		if job.Kind != "update" || job.DesignID != 11 {
 			t.Errorf("the process saw %q for design %d", job.Kind, job.DesignID)
 		}

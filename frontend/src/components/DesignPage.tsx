@@ -19,6 +19,7 @@ import { TAG_COLOR_PRESETS } from '../styles/formStyles'
 import { GCODE_FORMATS, RESIN_FORMATS, RESIN_VIEWER_FORMATS, SLICER_FORMATS, lowerExt } from '../constants/fileFormats'
 import { normalizeSourceUrl } from '../utils/sourceUrl'
 import { formatBytes, formatPrintTime } from '../utils/format'
+import { leadingPrintMeta } from '../utils/printMeta'
 import { Icon } from './Icon'
 import { SlicerButtons, slicerMenu, type SlicerTarget } from './SlicerButtons'
 import { ErrorBox } from './ErrorBox'
@@ -289,7 +290,7 @@ export function DesignPage(input: DesignPageProps) {
   const [pendingFileEntryDelete, setPendingFileEntryDelete] =
     createSignal<{ fileVersionId: number; entry: DesignFileEntry } | null>(null)
 
-  const [collapsedFolders, setCollapsedFolders] = createSignal<Set<string>>(new Set())
+  const [openFolders, setOpenFolders] = createSignal<Set<string>>(new Set())
   // Which file-version cards are expanded. Newest (current) is expanded by default.
   const [expandedVersionIds, setExpandedVersionIds] = createSignal<Set<number>>(new Set())
 
@@ -535,10 +536,10 @@ export function DesignPage(input: DesignPageProps) {
     return ((nums.length ? Math.max(...nums) : 0) + 1).toFixed(1)
   }
 
-  /** All sliced files of the current version that carry print parameters - G-code and resin alike, sorted by name. */
+  /** All files of the current version that carry print parameters, sorted by name. */
   const currentPrintEntries = (): DesignFileEntry[] =>
     (currentVersion()?.entries || [])
-      .filter(e => (isGcodeFile(e.filename) || isResinFile(e.filename)) && e.gcode_meta)
+      .filter(e => e.gcode_meta)
       .sort((a, b) => a.filename.localeCompare(b.filename))
 
   /**
@@ -582,9 +583,11 @@ export function DesignPage(input: DesignPageProps) {
       { label: translate('label_bed_temp'),        value: m.bed_temp != null ? `${m.bed_temp} °C` : null },
       { label: translate('label_infill'),          value: m.infill != null ? `${m.infill} %` : null },
       { label: translate('dsgn_print_time'),      value: m.print_time || null },
+      { label: translate('label_plates'),          value: m.plates != null ? String(m.plates) : null },
       { label: translate('label_filament_used'),   value: filamentText(m) },
       { label: translate('label_nozzle_diameter'), value: m.nozzle_diameter != null ? `${m.nozzle_diameter} mm` : null },
       { label: translate('label_filament_type'),   value: m.filament_type || null },
+      { label: translate('label_printer'),         value: m.printer || null },
       { label: translate('label_slicer'),          value: m.slicer || null },
     ]
   }
@@ -1202,7 +1205,7 @@ export function DesignPage(input: DesignPageProps) {
     guardClose, setConfirmDelete, startSyncStream,
   }
 
-  const designSyncBannerDeps: DesignSyncBannerDeps = { props, translate }
+  const designSyncBannerDeps: DesignSyncBannerDeps = { props, translate, design }
 
   const designFilesTabDeps: DesignFilesTabDeps = {
     props, translate, lang, fileVersions, currentVersion, isLoadingFiles, openUploadVersion,
@@ -1216,7 +1219,7 @@ export function DesignPage(input: DesignPageProps) {
         ? (versionId: number, entry: DesignFileEntry) => { setStagePicked({ versionId, entryId: entry.id }); chooseStage('3d') }
         : undefined
     },
-    expandedVersionIds, setExpandedVersionIds, collapsedFolders, setCollapsedFolders, deleteFileEntry, setConfirmDeleteFileId,
+    expandedVersionIds, setExpandedVersionIds, openFolders, setOpenFolders, deleteFileEntry, setConfirmDeleteFileId,
     openAddFiles: (fileVersionId: number) => { setUploadFolder(''); setAddFilesToVersionId(fileVersionId) },
     openNewFolder: (fileVersionId: number) => { setFolderName(''); setFolderDialog({ versionId: fileVersionId }) },
     // The field opens on the folder's own name, not on its path: renaming
@@ -1334,9 +1337,9 @@ export function DesignPage(input: DesignPageProps) {
     </div>
   )
 
-  /** The figures worth reading at a glance, taken from the first sliced file. */
+  /** The figures worth reading at a glance, taken from one file. */
   const facts = () => {
-    const meta = currentPrintEntries()[0]?.gcode_meta
+    const meta = leadingPrintMeta(currentPrintEntries())
     const version = currentVersion()
     const used = meta?.kind === 'resin'
       ? { label: translate('label_resin_volume'), value: meta.resin_volume != null ? `${meta.resin_volume} ml` : null }

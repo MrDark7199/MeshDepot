@@ -84,6 +84,11 @@ func (server *Server) DownloadQueue(responseWriter http.ResponseWriter, request 
 		return
 	}
 	platform := detectPlatform(sourceURL)
+	// Which design is behind a share link only the other server knows, so whether
+	// it is in the library already is asked when the job runs.
+	if link, ok := platforms.ParseSharedLink(sourceURL); ok && platform == "" {
+		platform, sourceURL = platforms.SharedLinkPlatform, link.URL()
+	}
 	if platform == "" {
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.unsupported_platform")
 		return
@@ -211,6 +216,10 @@ func (server *Server) DownloadCancel(responseWriter http.ResponseWriter, request
 	if affected, _ := result.RowsAffected(); affected == 0 {
 		httpx.Error(responseWriter, http.StatusNotFound, "error.not_found")
 		return
+	}
+	// After the row, so the worker does not pick it up again.
+	if server.CancelJob != nil {
+		server.CancelJob(id)
 	}
 	httpx.SuccessMessage(responseWriter, nil, "Cancelled")
 }

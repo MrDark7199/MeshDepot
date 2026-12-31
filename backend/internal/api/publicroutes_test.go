@@ -196,7 +196,7 @@ func assertNoInternalIDs(t *testing.T, endpoint, body string) {
 }
 
 // The blocking modal only covers the screen and the session stays valid, so
-// anyone closing it could keep using the API with admin/admin.
+// anyone closing it could keep using the API with a password that was only lent.
 func TestAForcedPasswordChangeBlocksEverythingElse(t *testing.T) {
 	testHarness := newHarness(t)
 	own := testHarness.publicID(testHarness.userID)

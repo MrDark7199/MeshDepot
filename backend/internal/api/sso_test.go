@@ -523,3 +523,16 @@ func TestSSORedirectURLFollowsTheConfiguredAddress(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestAResetEndsAnSSOLinkHalfDone(t *testing.T) {
+	testHarness := newHarness(t)
+	provider := newFakeProvider(t)
+	testHarness.configureSSO(provider, nil)
+	account := testHarness.publicID(testHarness.userID)
+	start := testHarness.do(request{method: http.MethodPost, token: testHarness.userToken,
+		path: "/api/v1/users/" + account + "/sso", body: map[string]any{"password": testPassword}})
+	state := provider.visit(start.data(t)["url"].(string))
+	want(t, testHarness.asAdmin(http.MethodPost, "/api/v1/admin/users/"+account+"/reset-password",
+		map[string]any{"new_password": "temporary-one"}), 200, "")
+	expectReturn(t, testHarness.callback(flowCookie(start), "code=the-code&state="+state), "sso_error", "error.password_change_required")
+}

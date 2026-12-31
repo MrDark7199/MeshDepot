@@ -22,12 +22,25 @@ func (server *Server) Router() http.Handler {
 
 	// - Auth (public; session protection happens in the handler) -
 	mux.HandleFunc("POST /api/v1/auth/login", server.Auth.Login)
+	mux.HandleFunc("POST /api/v1/auth/setup", server.Setup)
 	mux.HandleFunc("POST /api/v1/auth/totp/verify", server.Auth.TotpVerify)
 	mux.HandleFunc("POST /api/v1/auth/totp/setup", server.Auth.TotpSetup)
 	mux.HandleFunc("POST /api/v1/auth/totp/enable", server.Auth.TotpEnable)
 	mux.HandleFunc("POST /api/v1/auth/totp/disable", server.Auth.TotpDisable)
 	mux.HandleFunc("POST /api/v1/auth/logout", server.Auth.Logout)
 	mux.HandleFunc("GET /api/v1/auth/me", server.Auth.Me)
+	mux.HandleFunc("GET /api/v1/auth/security", server.Auth.Security)
+	mux.HandleFunc("POST /api/v1/auth/recovery-codes", server.Auth.RenewRecoveryCodes)
+	mux.HandleFunc("PUT /api/v1/auth/after-sso", server.Auth.SetAfterSSO)
+	mux.HandleFunc("POST /api/v1/auth/passkeys", server.Auth.PasskeyAdd)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/options", server.Auth.PasskeySetup)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/{id}/delete", server.Auth.PasskeyDelete)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/login", server.Auth.PasskeyLogin)
+	mux.HandleFunc("POST /api/v1/auth/passkeys/login/options", server.Auth.PasskeyLoginOptions)
+	mux.HandleFunc("GET /api/v1/auth/second-factor", server.Auth.SecondStepOpen)
+	mux.HandleFunc("POST /api/v1/auth/second-factor/passkey", server.Auth.PasskeyVerify)
+	mux.HandleFunc("POST /api/v1/auth/second-factor/passkey/options", server.Auth.PasskeyStepOptions)
+	mux.HandleFunc("POST /api/v1/auth/second-factor/recovery", server.Auth.RecoveryVerify)
 	mux.HandleFunc("GET /api/v1/auth/sso", server.SSOInfo)
 	mux.HandleFunc("GET /api/v1/auth/sso/login", server.SSOLogin)
 	mux.HandleFunc("GET /api/v1/auth/sso/callback", server.SSOCallback)
@@ -122,6 +135,11 @@ func (server *Server) Router() http.Handler {
 	mux.HandleFunc("GET /api/v1/public/share/{token}", server.PublicShareShow)
 	mux.HandleFunc("GET /api/v1/public/share/{token}/files/{entryId}", server.PublicShareDownload)
 	mux.HandleFunc("GET /api/v1/public/share/{token}/download", server.PublicShareDownloadAll)
+	mux.HandleFunc("GET /api/v1/public/share/{token}/package", server.PublicSharePackage)
+
+	// - Designs from another MeshDepot (session-protected) -
+	mux.Handle("POST /api/v1/imports/share/preview", server.Auth.Require(http.HandlerFunc(server.SharedLinkPreview)))
+	mux.Handle("POST /api/v1/imports/package", server.Auth.Require(http.HandlerFunc(server.PackageImport)))
 
 	// - Shares (session-protected) -
 	mux.Handle("GET /api/v1/designs/{designId}/links", server.Auth.Require(http.HandlerFunc(server.ShareLinksIndex)))
@@ -168,6 +186,7 @@ func (server *Server) Router() http.Handler {
 	mux.Handle("PUT /api/v1/admin/users/{id}", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminUpdate)))
 	mux.Handle("DELETE /api/v1/admin/users/{id}", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminDelete)))
 	mux.Handle("POST /api/v1/admin/users/{id}/reset-password", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminResetPassword)))
+	mux.Handle("DELETE /api/v1/admin/users/{id}/second-factor", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminResetSecondFactor)))
 	mux.Handle("GET /api/v1/admin/users/{id}/detail", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminDetail)))
 	mux.Handle("GET /api/v1/admin/stats", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminStats)))
 	mux.Handle("GET /api/v1/admin/health", server.Auth.RequireAdmin(http.HandlerFunc(server.AdminHealth)))
@@ -175,6 +194,8 @@ func (server *Server) Router() http.Handler {
 	mux.Handle("POST /api/v1/admin/translations/backfill", server.Auth.RequireAdmin(http.HandlerFunc(server.RunTranslationBackfill)))
 	mux.Handle("GET /api/v1/admin/settings", server.Auth.RequireAdmin(http.HandlerFunc(server.GetSettings)))
 	mux.Handle("PUT /api/v1/admin/settings", server.Auth.RequireAdmin(http.HandlerFunc(server.SaveSettings)))
+	mux.Handle("GET /api/v1/admin/sign-in-security", server.Auth.RequireAdmin(http.HandlerFunc(server.GetSignInSecurity)))
+	mux.Handle("PUT /api/v1/admin/sign-in-security", server.Auth.RequireAdmin(http.HandlerFunc(server.SaveSignInSecurity)))
 	mux.Handle("GET /api/v1/admin/sso", server.Auth.RequireAdmin(http.HandlerFunc(server.GetSSOSettings)))
 	mux.Handle("PUT /api/v1/admin/sso", server.Auth.RequireAdmin(http.HandlerFunc(server.SaveSSOSettings)))
 	mux.Handle("POST /api/v1/admin/sso/test", server.Auth.RequireAdmin(http.HandlerFunc(server.TestSSOSettings)))
@@ -189,7 +210,20 @@ func (server *Server) Router() http.Handler {
 	// - Embedded SPA (catch-all; /api/* stays unaffected) -
 	mux.Handle("/", webui.Handler())
 
-	return server.cors(server.refuseCrossOriginWrites(mux))
+	return server.strictTransport(server.cors(server.refuseCrossOriginWrites(mux)))
+}
+
+// strictTransport tells browsers to come back over HTTPS only, once APP_HTTPS
+// says that is how this server is reached. Without includeSubDomains: what else
+// runs under the domain is not this app's to decide.
+func (server *Server) strictTransport(next http.Handler) http.Handler {
+	if !server.Cfg.AppHTTPS {
+		return next
+	}
+	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		responseWriter.Header().Set("Strict-Transport-Security", "max-age=31536000")
+		next.ServeHTTP(responseWriter, request)
+	})
 }
 
 // refuseCrossOriginWrites stops forged writes that ride on the session cookie.

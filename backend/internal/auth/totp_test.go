@@ -7,8 +7,8 @@ import (
 
 func TestGenerateTotpSecretFormat(t *testing.T) {
 	first := generateTotpSecret()
-	if len(first) != 20 {
-		t.Fatalf("expected a 20 character secret, got %d", len(first))
+	if len(first) != 32 {
+		t.Fatalf("expected a 32 character secret, got %d", len(first))
 	}
 	for _, character := range first {
 		if !strings.ContainsRune(base32Alphabet, character) {

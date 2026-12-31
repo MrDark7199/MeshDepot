@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -108,29 +109,10 @@ func (server *Server) DesignsIndex(responseWriter http.ResponseWriter, request *
 	// rows to serve a page of 50.
 	orderClause := " ORDER BY " + sortColumn(sortField) + " " + strings.ToUpper(sortDir) + ", id DESC"
 
-	if sharedOnly {
-		sharedInner := sharedSelect + " WHERE ds.shared_with_user_id = ?"
-		var total int
-		if failure := server.DB.QueryRow("SELECT COUNT(*) FROM ("+sharedInner+")", currentUserID).Scan(&total); failure != nil {
-			httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
-			return
-		}
-		rows, failure := dbutil.QueryMaps(server.DB,
-			"SELECT * FROM ("+sharedInner+")"+orderClause+" LIMIT ? OFFSET ?", currentUserID, perPage, offset)
-		if failure != nil {
-			httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
-			return
-		}
-		server.attachTags(rows, currentUserID)
-		httpx.Success(responseWriter, map[string]any{"items": rows, "total": total})
-		return
-	}
-
-	whereClause := "d.user_id = ?"
-	args := []any{currentUserID}
-	if !showHidden {
-		whereClause += " AND d.is_hidden = 0"
-	}
+	// The filters hold for the own designs and the shared ones alike. Hiding is
+	// not among them: it is what the owner did with a design in the own library.
+	whereClause := ""
+	args := []any{}
 	if search != "" {
 		whereClause += " AND (d.name LIKE ? ESCAPE '\\' OR d.author LIKE ? ESCAPE '\\' OR d.description LIKE ? ESCAPE '\\')"
 		like := likePattern(search)
@@ -212,33 +194,38 @@ func (server *Server) DesignsIndex(responseWriter http.ResponseWriter, request *
 		}
 	}
 
-	ownQuery := `SELECT d.*, df.id AS current_file_id, df.version AS current_version,
-		df.filename, df.size_bytes, df.file_count, 0 AS is_shared, NULL AS shared_by_name` + translationSelect + `
-		FROM designs d
-		LEFT JOIN design_files df ON df.design_id = d.id AND df.is_current = 1` + translationJoin + tagJoin +
-		" WHERE " + whereClause
-
 	// since_id is gone with the numeric ids: it filtered by rowid, which no client
 	// is told any more.
-	sharedWhere := "ds.shared_with_user_id = ?"
-	sharedArgs := []any{currentUserID}
-	// One result set, so the database can sort and paginate across both.
-	unionQuery := ownQuery + " UNION ALL " + sharedSelect + " WHERE " + sharedWhere
-	unionArgs := append(append([]any{}, args...), sharedArgs...)
+	query := sharedSelect + tagJoin + " WHERE ds.shared_with_user_id = ?" + whereClause
+	queryArgs := append([]any{currentUserID}, args...)
+	if !sharedOnly {
+		ownClause := " WHERE d.user_id = ?"
+		if !showHidden {
+			ownClause += " AND d.is_hidden = 0"
+		}
+		// One result set, so the database can sort and paginate across both.
+		query = `SELECT d.*, df.id AS current_file_id, df.version AS current_version,
+			df.filename, df.size_bytes, df.file_count, 0 AS is_shared, NULL AS shared_by_name` + translationSelect + `
+			FROM designs d
+			LEFT JOIN design_files df ON df.design_id = d.id AND df.is_current = 1` + translationJoin + tagJoin +
+			ownClause + whereClause + " UNION ALL " + query
+		queryArgs = append(queryArgs, queryArgs...)
+	}
 
 	var total int
-	if failure := server.DB.QueryRow("SELECT COUNT(*) FROM ("+unionQuery+")", unionArgs...).Scan(&total); failure != nil {
+	if failure := server.DB.QueryRow("SELECT COUNT(*) FROM ("+query+")", queryArgs...).Scan(&total); failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
 	}
 	pagedDesigns, failure := dbutil.QueryMaps(server.DB,
-		"SELECT * FROM ("+unionQuery+")"+orderClause+" LIMIT ? OFFSET ?",
-		append(unionArgs, perPage, offset)...)
+		"SELECT * FROM ("+query+")"+orderClause+" LIMIT ? OFFSET ?",
+		append(queryArgs, perPage, offset)...)
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
 	}
 	server.attachTags(pagedDesigns, currentUserID)
+	withoutOwnerNotes(pagedDesigns, currentUserID)
 	httpx.Success(responseWriter, map[string]any{"items": pagedDesigns, "total": total})
 }
 
@@ -252,6 +239,17 @@ func sortColumn(sortField string) string {
 		return "source_platform"
 	default:
 		return "updated_at"
+	}
+}
+
+// withoutOwnerNotes blanks the private notes of designs that belong to somebody
+// else: sharing a design hands over the design, not what its owner wrote down
+// about it.
+func withoutOwnerNotes(designs []map[string]any, currentUserID int) {
+	for _, design := range designs {
+		if coerce.Int(design["user_id"]) != currentUserID {
+			design["notes"] = nil
+		}
 	}
 }
 
@@ -300,6 +298,7 @@ func (server *Server) DesignsShow(responseWriter http.ResponseWriter, request *h
 	} else {
 		design["shares"] = []any{}
 	}
+	withoutOwnerNotes([]map[string]any{design}, currentUserID)
 	httpx.Success(responseWriter, design)
 }
 
@@ -423,6 +422,9 @@ func (server *Server) DesignsUpdate(responseWriter http.ResponseWriter, request 
 	}
 	var assignments []string
 	var args []any
+	if edited, changed := server.editedFields(designID, body); changed {
+		assignments, args = append(assignments, "edited_fields = ?"), append(args, edited)
+	}
 	for _, field := range designUpdatable {
 		value, present := body[field]
 		if !present {
@@ -466,6 +468,26 @@ func (server *Server) DesignsUpdate(responseWriter http.ResponseWriter, request 
 		}
 	}
 	httpx.SuccessMessage(responseWriter, nil, "Updated")
+}
+
+// editedFields adds the fields of body that differ from what is stored to the
+// ones the owner has already made their own. The form sends every field, so
+// being sent says nothing.
+func (server *Server) editedFields(designID int, body map[string]any) (string, bool) {
+	stored, found, failure := dbutil.QueryMap(server.DB,
+		"SELECT name, description, author, edited_fields FROM designs WHERE id = ?", designID)
+	if failure != nil || !found {
+		return "", false
+	}
+	edited := strings.Fields(strings.ReplaceAll(coerce.StringOr(stored["edited_fields"], ""), ",", " "))
+	changed := false
+	for _, field := range []string{"name", "description", "author"} {
+		value, sent := body[field]
+		if sent && !slices.Contains(edited, field) && coerce.StringOr(value, "") != coerce.StringOr(stored[field], "") {
+			edited, changed = append(edited, field), true
+		}
+	}
+	return strings.Join(edited, ","), changed
 }
 
 func hasKey(body map[string]any, key string) bool {
@@ -627,6 +649,17 @@ func (server *Server) DesignsCheckUrl(responseWriter http.ResponseWriter, reques
 	noResult := map[string]any{"exists": false, "design": nil}
 	if sourceURL == "" {
 		httpx.Success(responseWriter, noResult)
+		return
+	}
+	// The address as it is first: it also finds designs from websites that are no
+	// platform.
+	known, found, failure := dbutil.QueryMap(server.DB, "SELECT public_id AS id, name FROM designs WHERE user_id = ? AND source_url = ? LIMIT 1", currentUserID, sourceURL)
+	if failure != nil {
+		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
+		return
+	}
+	if found {
+		httpx.Success(responseWriter, map[string]any{"exists": true, "design": known})
 		return
 	}
 	platform := detectPlatform(sourceURL)

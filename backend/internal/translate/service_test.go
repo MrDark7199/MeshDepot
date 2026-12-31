@@ -376,7 +376,7 @@ func TestDeleteDisplayRowsKeepsTheOriginal(t *testing.T) {
 	service.upsertRow(designID, "name", "original", "Ursprung")
 	service.upsertRow(designID, "name", "de", "Anzeige")
 
-	service.deleteDisplayRows(designID)
+	service.deleteDisplayRows(designID, []Field{{Name: "name"}, {Name: "description"}})
 
 	var languages []string
 	rows, _ := service.DB.Query("SELECT lang FROM design_translations WHERE design_id=?", designID)

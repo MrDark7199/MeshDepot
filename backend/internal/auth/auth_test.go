@@ -321,7 +321,7 @@ func TestTotpSetupReturnsSecretAndURI(t *testing.T) {
 	}
 	data := dataOf(t, recorder)
 	secret, isString := data["secret"].(string)
-	if !isString || len(secret) != 20 {
+	if !isString || len(secret) != 32 {
 		t.Fatalf("unexpected secret %v", data["secret"])
 	}
 	uri, isString := data["uri"].(string)
@@ -447,7 +447,8 @@ func TestTotpDisableRequiresCorrectPassword(t *testing.T) {
 	wrongPassword := requestWithSession(sessionID)
 	wrongPassword.Body = bodyReader(`{"password":"wrong"}`)
 	service.TotpDisable(rejected, wrongPassword)
-	if rejected.Code != http.StatusUnauthorized {
+	// 401 would sign the browser out over a typing mistake.
+	if rejected.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("a wrong password disabled 2FA: %d", rejected.Code)
 	}
 
@@ -727,7 +728,7 @@ func TestPendingTokenExpires(t *testing.T) {
 	secret := enableTotp(t, service, database, userID)
 	token := pendingTokenFor(t, service, "user@example.org", "secret-password")
 
-	service.pending.Set("totp_pending:"+token, itoa(userID), -time.Second)
+	service.pending.Set("totp_pending:"+token, `{"user":`+itoa(userID)+`}`, -time.Second)
 
 	recorder, request := postJSON(t, `{"pending_token":"`+token+`","code":"`+totpCode(secret, 0)+`"}`)
 	service.TotpVerify(recorder, request)

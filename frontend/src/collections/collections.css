@@ -43,7 +43,7 @@
 .md-cl-inspector > :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
 .md-cl-inspector > .md-muted { margin-top: -8px; }
 .md-cl-preview { position: relative; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; border-radius: var(--r-lg); background: var(--bg3); }
-.md-cl-preview img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.md-cl-preview img { width: 100%; height: 100%; min-height: 0; object-fit: contain; }
 .md-cl-pick { margin: auto; display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--muted); }
 .md-cl-pick :is(h2, p) { margin: 0; }
 

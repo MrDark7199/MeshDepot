@@ -29,6 +29,9 @@ import (
 // expiry. The cap only keeps an absurd number out of the column.
 const maxShareLinkHours = 24 * 365 * 10
 
+// sharedVersion picks the one version of a design a link hands out.
+const sharedVersion = "SELECT id FROM design_files WHERE design_id = ? ORDER BY is_current DESC, id DESC LIMIT 1"
+
 type shareLink struct {
 	id       int
 	designID int
@@ -36,7 +39,8 @@ type shareLink struct {
 }
 
 // resolveShareLink checks that a token may still be used. found=false covers
-// every reason equally: unknown, deleted, expired.
+// every reason equally: unknown, deleted, expired, or an owner whose account is
+// no longer active.
 func (server *Server) resolveShareLink(token string) (shareLink, bool) {
 	if !publicid.Valid(token) {
 		return shareLink{}, false
@@ -44,7 +48,9 @@ func (server *Server) resolveShareLink(token string) (shareLink, bool) {
 	var link shareLink
 	var expiresAt sql.NullString
 	failure := server.DB.QueryRow(
-		"SELECT id, design_id, user_id, expires_at FROM design_share_links WHERE token = ? LIMIT 1", token).
+		`SELECT l.id, l.design_id, l.user_id, l.expires_at FROM design_share_links l
+		JOIN users u ON u.id = l.user_id AND u.state = 'active'
+		WHERE l.token = ? LIMIT 1`, token).
 		Scan(&link.id, &link.designID, &link.ownerID, &expiresAt)
 	if errors.Is(failure, sql.ErrNoRows) || failure != nil {
 		return shareLink{}, false
@@ -149,7 +155,8 @@ func (server *Server) ShareLinksDestroy(responseWriter http.ResponseWriter, requ
 	httpx.SuccessMessage(responseWriter, nil, "Share link removed")
 }
 
-// PublicShareShow is the read-only view behind a link. No session.
+// PublicShareShow is the read-only view behind a link. No session. Tags are the
+// owner's way of sorting and stay out, like notes and rating.
 func (server *Server) PublicShareShow(responseWriter http.ResponseWriter, request *http.Request) {
 	link, ok := server.resolveShareLink(request.PathValue("token"))
 	if !ok {
@@ -157,7 +164,7 @@ func (server *Server) PublicShareShow(responseWriter http.ResponseWriter, reques
 		return
 	}
 	design, found, failure := dbutil.QueryMap(server.DB, `
-		SELECT name, description, author, source_url, source_platform, cover_path, category, license,
+		SELECT name, description, author, source_url, source_platform, source_id, cover_path, category, license,
 			print_time_minutes, updated_at
 		FROM designs WHERE id = ? LIMIT 1`, link.designID)
 	if failure != nil || !found {
@@ -169,9 +176,6 @@ func (server *Server) PublicShareShow(responseWriter http.ResponseWriter, reques
 	dbutil.ExecLogged(server.DB,
 		"UPDATE design_share_links SET view_count = view_count + 1, last_used_at = CURRENT_TIMESTAMP WHERE id = ?", link.id)
 
-	tags, _ := dbutil.QueryMaps(server.DB, `
-		SELECT t.name, t.color FROM design_tags dt JOIN tags t ON t.id = dt.tag_id
-		WHERE dt.design_id = ? ORDER BY t.name ASC`, link.designID)
 	images, _ := dbutil.QueryMaps(server.DB,
 		"SELECT path, is_cover FROM design_images WHERE design_id = ? ORDER BY sort_order ASC, created_at ASC", link.designID)
 
@@ -183,7 +187,7 @@ func (server *Server) PublicShareShow(responseWriter http.ResponseWriter, reques
 	if hasVersion {
 		versionLabel = coerce.StringOr(version["version"], "")
 		entries, _ := dbutil.QueryMaps(server.DB,
-			"SELECT id, filename, size_bytes FROM design_file_entries WHERE design_file_id = ? ORDER BY filename ASC",
+			"SELECT id, filename, COALESCE(NULLIF(relative_path, ''), filename) AS path, size_bytes FROM design_file_entries WHERE design_file_id = ? ORDER BY filename ASC",
 			coerce.Int(version["id"]))
 		files = entries
 	}
@@ -194,13 +198,13 @@ func (server *Server) PublicShareShow(responseWriter http.ResponseWriter, reques
 		"author":             design["author"],
 		"source_url":         design["source_url"],
 		"source_platform":    design["source_platform"],
+		"source_id":          design["source_id"],
 		"cover_path":         design["cover_path"],
 		"category":           design["category"],
 		"license":            design["license"],
 		"print_time_minutes": design["print_time_minutes"],
 		"updated_at":         design["updated_at"],
 		"version":            versionLabel,
-		"tags":               tags,
 		"images":             images,
 		"files":              files,
 	})
@@ -218,12 +222,11 @@ func (server *Server) PublicShareDownload(responseWriter http.ResponseWriter, re
 		httpx.Error(responseWriter, http.StatusNotFound, "error.not_found")
 		return
 	}
-	// Restricted to the design the token names. Without the join a valid token would
-	// be a key to every file on the server.
+	// Restricted to the design the token names, and to the version the page lists.
+	// Entry ids are consecutive, so anything wider hands out files by counting.
 	entry, found, failure := scanFileEntry(server.DB.QueryRow("SELECT "+fileEntryColumns+`
 		FROM design_file_entries dfe
-		JOIN design_files df ON df.id = dfe.design_file_id
-		WHERE dfe.id = ? AND df.design_id = ? LIMIT 1`, entryID, link.designID))
+		WHERE dfe.id = ? AND dfe.design_file_id = (`+sharedVersion+`) LIMIT 1`, entryID, link.designID))
 	if failure != nil || !found {
 		httpx.Error(responseWriter, http.StatusNotFound, "error.not_found")
 		return

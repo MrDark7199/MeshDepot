@@ -226,8 +226,10 @@ function openPanel(current) {
   window.addEventListener('message', pageListener)
 
   // Channel two: the download itself, seen by the background script.
-  function runtimeListener(message) {
+  function runtimeListener(message, sender, sendResponse) {
     if (!message) return
+    // Once the import is on its way a further download would not be part of it.
+    if (message.kind === 'import-waiting') sendResponse({ waiting: !sent, platform: current.platform.key })
     if (message.kind === 'download-captured') note(message.url, message.name, true, message.cancelled)
   }
 

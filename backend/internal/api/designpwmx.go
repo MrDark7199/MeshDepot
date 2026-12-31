@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 
 	"meshdepot/internal/httpx"
+	"meshdepot/internal/logx"
 	"meshdepot/internal/pwmx"
 )
 
@@ -47,36 +49,72 @@ func (server *Server) FilesServePwmxMesh(responseWriter http.ResponseWriter, req
 	if hash == "" {
 		hash = entry.FileHash
 	}
-	cacheDir := filepath.Join(server.layout().Root(), "pwmx_mesh")
-	cachePath := filepath.Join(cacheDir, fmt.Sprintf("%s-mc-xy%dz%dt%dm%d.stl",
+	cachePath := filepath.Join(server.layout().Root(), "pwmx_mesh", fmt.Sprintf("%s-mc-xy%dz%dt%dm%d.stl",
 		hash, options.XYStep, options.ZStep, options.Threshold, int(options.MinFill*100)))
 	if hash != "" && fileExists(cachePath) {
 		serveInline(responseWriter, cachePath, "model.stl")
 		return
 	}
 
-	data, failure := os.ReadFile(blobPath)
+	if hash == "" {
+		cachePath = ""
+	}
+	stl, failure := buildMesh(request.Context(), blobPath, cachePath, options)
 	if failure != nil {
-		httpx.Error(responseWriter, http.StatusNotFound, "error.not_found")
+		if request.Context().Err() == nil {
+			logx.Warnf("[pwmx] %s: %v", entry.Filename, failure)
+			httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.unsupported")
+		}
 		return
 	}
-	file, failure := pwmx.Parse(data)
-	if failure != nil {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.unsupported")
+	if stl == nil {
+		serveInline(responseWriter, cachePath, "model.stl")
 		return
-	}
-	stl, _, failure := file.ReconstructSTLMarchingCubes(options)
-	if failure != nil {
-		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
-		return
-	}
-	if hash != "" {
-		writeCacheFile(cacheDir, cachePath, stl)
 	}
 	responseWriter.Header().Set("Content-Type", "application/octet-stream")
 	responseWriter.Header().Set("Cache-Control", "private, max-age=86400")
 	_, _ = responseWriter.Write(stl)
 }
+
+// buildMesh waits for its turn and gives it up before anything is sent: a slow
+// reader must not hold up everybody else's previews. The mesh lands in cachePath
+// and is returned only where that is not possible, so readers share one file
+// instead of each holding a copy in memory.
+func buildMesh(ctx context.Context, blobPath, cachePath string, options pwmx.MeshOptions) ([]byte, error) {
+	select {
+	case meshBuilds <- struct{}{}:
+		defer func() { <-meshBuilds }()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	// Whoever waited for the same file finds it done.
+	if cachePath != "" && fileExists(cachePath) {
+		return nil, nil
+	}
+	data, failure := os.ReadFile(blobPath)
+	if failure != nil {
+		return nil, failure
+	}
+	file, failure := pwmx.Parse(data)
+	if failure != nil {
+		return nil, failure
+	}
+	stl, _, failure := file.ReconstructSTLMarchingCubes(options)
+	if failure != nil {
+		return nil, failure
+	}
+	if cachePath != "" {
+		writeCacheFile(filepath.Dir(cachePath), cachePath, stl)
+		if fileExists(cachePath) {
+			return nil, nil
+		}
+	}
+	return stl, nil
+}
+
+// meshBuilds lets one mesh be built at a time: each may take hundreds of
+// megabytes, and a page full of previews asks for all of them at once.
+var meshBuilds = make(chan struct{}, 1)
 
 // writeCacheFile renames a temp file into place: os.WriteFile publishes the path
 // the moment it creates the file, so a parallel request would find it "existing"

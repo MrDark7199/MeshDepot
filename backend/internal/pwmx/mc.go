@@ -1,10 +1,5 @@
 package pwmx
 
-import (
-	"bytes"
-	"encoding/binary"
-)
-
 // Marching Cubes: turns the binary occupancy grid into a smooth surface that
 // follows the shape (instead of axis-aligned boxes) - this makes the model
 // recognizable. Binary field, isolevel 0.5 → edge intersections lie at the
@@ -25,6 +20,10 @@ var mcEdgeVerts = [12][2]int{
 // ReconstructSTLMarchingCubes reconstructs the model via Marching Cubes and
 // returns a binary STL (Z-up; the viewer orients Z-up models itself).
 func (file *File) ReconstructSTLMarchingCubes(options MeshOptions) ([]byte, MeshStats, error) {
+	return file.reconstruct(options, file.marchingCubesSTL)
+}
+
+func (file *File) marchingCubesSTL(options MeshOptions) ([]byte, MeshStats, error) {
 	grid, failure := file.buildGrid(options)
 	if failure != nil {
 		return nil, MeshStats{}, failure
@@ -34,12 +33,16 @@ func (file *File) ReconstructSTLMarchingCubes(options MeshOptions) ([]byte, Mesh
 		float32(options.XYStep) * file.Header.PixelSizeUm / 1000,
 		float32(options.ZStep) * file.Header.LayerHeight,
 	}
-	var body bytes.Buffer
+	body := newSTL()
 	triangleCount := 0
 	var edgeVertices [12][3]float32
 	zeroNormal := [3]float32{} // Normal irrelevant: viewer renders double-sided + flat normals.
 	for z := -1; z < grid.nz; z++ {
 		for y := -1; y < grid.ny; y++ {
+			// Per row is often enough: one adds a few thousand at most.
+			if triangleCount > maxTriangles {
+				return nil, MeshStats{}, errTooDetailed
+			}
 			for x := -1; x < grid.nx; x++ {
 				cubeIndex := 0
 				for corner := 0; corner < 8; corner++ {
@@ -66,21 +69,16 @@ func (file *File) ReconstructSTLMarchingCubes(options MeshOptions) ([]byte, Mesh
 				}
 				triangleEdges := mcTriTable[cubeIndex]
 				for index := 0; index < 16 && triangleEdges[index] >= 0; index += 3 {
-					writeTri(&body, zeroNormal, edgeVertices[triangleEdges[index]], edgeVertices[triangleEdges[index+1]], edgeVertices[triangleEdges[index+2]])
+					writeTri(body, zeroNormal, edgeVertices[triangleEdges[index]], edgeVertices[triangleEdges[index+1]], edgeVertices[triangleEdges[index+2]])
 					triangleCount++
 				}
 			}
 		}
 	}
 
-	var output bytes.Buffer
-	output.Write(make([]byte, 80))
-	_ = binary.Write(&output, binary.LittleEndian, uint32(triangleCount))
-	output.Write(body.Bytes())
-
 	stats := MeshStats{NX: grid.nx, NY: grid.ny, NZ: grid.nz, Triangles: triangleCount,
 		SizeMM: [3]float32{float32(grid.nx) * cellSize[0], float32(grid.ny) * cellSize[1], float32(grid.nz) * cellSize[2]}}
-	return output.Bytes(), stats, nil
+	return finishSTL(body, triangleCount), stats, nil
 }
 
 // mcEdgeTable[cubeIndex] = bitmask of the intersected edges (0..11).

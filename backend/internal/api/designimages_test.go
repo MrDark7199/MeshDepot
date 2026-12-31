@@ -345,7 +345,8 @@ func TestCoversServeRefusesPathsOutsideTheCoverDirectory(t *testing.T) {
 	// redirects, and the target is no longer a cover route.
 	for _, path := range []string{"/api/v1/covers/../geheim.png", "/api/v1/covers/1/../../geheim.png"} {
 		answer := testHarness.anonymous(http.MethodGet, path, nil)
-		if answer.status != http.StatusMovedPermanently {
+		// 301 or 307, depending on the Go version; the target is what matters.
+		if answer.status/100 != 3 {
 			t.Fatalf("%s answered %d", path, answer.status)
 		}
 		if location := answer.recorder.Header().Get("Location"); strings.HasPrefix(location, "/api/v1/covers/") {

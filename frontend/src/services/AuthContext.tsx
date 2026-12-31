@@ -1,9 +1,9 @@
-import { createContext, useContext, createSignal, JSX } from 'solid-js'
+import { createContext, useContext, createSignal, onCleanup, JSX } from 'solid-js'
 import { api } from './api'
 import { useI18n } from '../i18n/index'
 import { applyCustomCss } from '../utils/customCss'
 import { setDateFormat } from '../utils/datetime'
-import type { User } from '../types'
+import type { SecondStep, User } from '../types'
 import { ssoReturn } from '../utils/ssoReturn'
 
 interface AuthCtx {
@@ -13,8 +13,10 @@ interface AuthCtx {
    *  in a local signal is gone on the next reload, which is how a completed
    *  password change kept asking for one. */
   updateUser: (user: User) => void
-  login: (email: string, password: string, remember: boolean) => Promise<{ totp_required?: boolean; pending_token?: string }>
-  totpVerify: (pendingToken: string, code: string, remember: boolean) => Promise<void>
+  /** Returns the second step when there is one, and nothing when signed in. */
+  login: (email: string, password: string, remember: boolean) => Promise<SecondStep | undefined>
+  /** Takes over the account a completed sign-in has answered with. */
+  signedIn: (user: User, remember: boolean) => void
   logout: () => Promise<void>
   loading: () => boolean
 }
@@ -22,8 +24,8 @@ interface AuthCtx {
 const AuthContext = createContext<AuthCtx>({
   user: () => null,
   updateUser: () => {},
-  login: async () => ({}),
-  totpVerify: async () => {},
+  login: async () => undefined,
+  signedIn: () => {},
   logout: async () => {},
   loading: () => false,
 })
@@ -59,8 +61,8 @@ export function AuthProvider(props: { children: JSX.Element }) {
 
   // Back from the single sign-on provider: the session is new, and what is cached
   // may belong to whoever was here before.
-  const { signedIn } = ssoReturn
-  if (signedIn) {
+  const { signedIn: signedInBySso } = ssoReturn
+  if (signedInBySso || ssoReturn.secondFactor) {
     localStorage.removeItem('meshdepot_user')
     sessionStorage.removeItem('meshdepot_user')
   }
@@ -77,10 +79,10 @@ export function AuthProvider(props: { children: JSX.Element }) {
       setDateFormat(cached.date_format)
     } catch {}
   }
-  if (signedIn) {
+  if (signedInBySso) {
     api.me()
       .then(response => {
-        const storage = signedIn === 'remember' ? localStorage : sessionStorage
+        const storage = signedInBySso === 'remember' ? localStorage : sessionStorage
         storage.setItem('meshdepot_user', JSON.stringify(response.data))
         updateUser(response.data)
       })
@@ -100,29 +102,25 @@ export function AuthProvider(props: { children: JSX.Element }) {
       .catch(() => {}) // network hiccup: keep the cached user; 401s are handled elsewhere
   }
 
-  const login = async (email: string, password: string, remember: boolean) => {
-    const res = await api.login({ email, password, remember }) as { data: User & { totp_required?: boolean; pending_token?: string } }
-    if (res.data?.totp_required) {
-      return { totp_required: true, pending_token: res.data.pending_token }
-    }
-    setUser(res.data)
-    applyLanguage(res.data)
-    applyCustomCss(res.data.custom_css || '')
-    setDateFormat(res.data.date_format)
+  const signedIn = (next: User, remember: boolean) => {
+    setUser(next)
+    applyLanguage(next)
+    applyCustomCss(next.custom_css || '')
+    setDateFormat(next.date_format)
     const storage = remember ? localStorage : sessionStorage
-    storage.setItem('meshdepot_user', JSON.stringify(res.data))
-    return {}
+    storage.setItem('meshdepot_user', JSON.stringify(next))
   }
 
-  const totpVerify = async (pendingToken: string, code: string, remember: boolean) => {
-    const res = await api.totpVerify({ pending_token: pendingToken, code, remember }) as { data: User }
-    setUser(res.data)
-    applyLanguage(res.data)
-    applyCustomCss(res.data.custom_css || '')
-    setDateFormat(res.data.date_format)
-    const storage = remember ? localStorage : sessionStorage
-    storage.setItem('meshdepot_user', JSON.stringify(res.data))
+  const login = async (email: string, password: string, remember: boolean) => {
+    const response = await api.login({ email, password, remember }) as { data: User | SecondStep }
+    if ('pending_token' in response.data) return response.data
+    signedIn(response.data, remember)
   }
+
+  // The administrator can demand a second factor while somebody is at work.
+  const demandSecondFactor = () => { const current = user(); if (current) updateUser({ ...current, second_factor_setup_required: true }) }
+  window.addEventListener('auth:second-factor-required', demandSecondFactor)
+  onCleanup(() => window.removeEventListener('auth:second-factor-required', demandSecondFactor))
 
   const logout = async () => {
     try { await api.logout() } catch {}
@@ -135,7 +133,7 @@ export function AuthProvider(props: { children: JSX.Element }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, updateUser, login, totpVerify, logout, loading }}>
+    <AuthContext.Provider value={{ user, updateUser, login, signedIn, logout, loading }}>
       {props.children}
     </AuthContext.Provider>
   )

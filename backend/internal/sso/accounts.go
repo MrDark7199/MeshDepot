@@ -18,6 +18,7 @@ var (
 	ErrEmailTaken    = errors.New("error.sso_email_taken")
 	ErrAlreadyLinked = errors.New("error.sso_already_linked")
 	ErrDeactivated   = errors.New("error.account_deactivated")
+	ErrPasswordOwed  = errors.New("error.password_change_required")
 )
 
 const maxNameLength = 64
@@ -75,11 +76,16 @@ func (service *Service) Link(person Person, userID int) error {
 	}
 	defer transaction.Rollback()
 	var state string
-	if failure := transaction.QueryRow("SELECT state FROM users WHERE id = ?", userID).Scan(&state); failure != nil {
+	var owesPassword int
+	if failure := transaction.QueryRow("SELECT state, must_change_password FROM users WHERE id = ?", userID).Scan(&state, &owesPassword); failure != nil {
 		return failure
 	}
 	if state != "active" {
 		return ErrDeactivated
+	}
+	// Reset since the connection was begun: it would outlive the reset.
+	if owesPassword == 1 {
+		return ErrPasswordOwed
 	}
 	owner, failure := findLinked(transaction, person)
 	if failure != nil {

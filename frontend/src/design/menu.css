@@ -1,0 +1,16 @@
+/* The list a menu button opens. Used on the design page and on the share page. */
+.md-menu { position: fixed; z-index: 2100; min-width: 220px; max-width: min(340px, calc(100vw - 16px)); overflow-y: auto; padding: 6px; }
+.md-menu-group + .md-menu-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--border); }
+.md-menu-title { padding: 6px 10px 4px; color: var(--muted); font-size: 13px; line-height: 18px; }
+.md-menu-item { width: 100%; display: flex; align-items: flex-start; gap: 10px; min-height: 36px; padding: 8px 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text); font: 500 14px/20px var(--font-ui); text-align: left; cursor: pointer; outline-offset: -2px; }
+.md-menu-item > .md-icon { margin-top: 2px; color: var(--muted); }
+.md-menu-item:hover:not(:disabled), .md-menu-item:focus-visible { background: var(--bg4); }
+.md-menu-item:disabled { color: var(--muted); cursor: not-allowed; }
+.md-menu-item.danger, .md-menu-item.danger > .md-icon { color: var(--danger); }
+.md-menu-mark { width: 16px; height: 20px; flex: none; display: grid; place-items: center; }
+.md-menu-text { min-width: 0; overflow-wrap: anywhere; }
+.md-menu-text small { display: block; color: var(--muted); font-size: 13px; line-height: 18px; }
+
+@media (max-width: 760px) {
+  .md-menu-item { min-height: 44px; padding-block: 12px; }
+}

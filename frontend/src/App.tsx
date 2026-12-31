@@ -3,6 +3,7 @@ import { useAuth } from './services/AuthContext'
 import { useI18n } from './i18n/index'
 import LoginPage from './pages/LoginPage'
 import SharePage from './pages/SharePage'
+import SecondFactorPage from './pages/SecondFactorPage'
 import WelcomePage from './pages/WelcomePage'
 import { isLayoutChosen } from './ThemeContext'
 import { ForcePasswordChangeModal } from './components/AccountSettings'
@@ -649,8 +650,12 @@ export default function App() {
               onChanged={() => updateUser({ ...user()!, must_change_password: false })} />
           </div>
         }>
-          <Show when={lookChosen()} fallback={<WelcomePage onDone={() => setLookChosen(true)} />}>
-            <MainApp />
+          <Show when={!user()!.second_factor_setup_required} fallback={
+            <SecondFactorPage onDone={() => updateUser({ ...user()!, second_factor_setup_required: false })} />
+          }>
+            <Show when={lookChosen()} fallback={<WelcomePage onDone={() => setLookChosen(true)} />}>
+              <MainApp />
+            </Show>
           </Show>
         </Show>
       </Show>

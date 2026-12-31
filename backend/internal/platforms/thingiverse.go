@@ -4,10 +4,11 @@ package platforms
 // the files go through Tor with retry, because of CDN IP blocks.
 
 import (
+	"context"
 	"fmt"
 	"meshdepot/internal/coerce"
+	"net/http"
 	"net/url"
-	"path/filepath"
 	"regexp"
 
 	"meshdepot/internal/logx"
@@ -18,9 +19,12 @@ var thingIDPattern = regexp.MustCompile(`(?i)(?:thing[:\-/])(\d+)`)
 // printableExtPattern recognizes the extensions preferred for import.
 var printableExtPattern = regexp.MustCompile(`(?i)\.(stl|3mf|obj|step|stp)$`)
 
+// ThingiverseUnavailable counts as locked - see SourceLocked.
+const ThingiverseUnavailable = "error.thingiverse_unavailable"
+
 type Thingiverse struct{ Deps }
 
-func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
+func (thingiverse Thingiverse) Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
 	// The numeric id is only for credentials; every path comes from owner.Layout.
 	userID := owner.ID
 	if progress == nil {
@@ -36,11 +40,19 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 	token := thingiverse.PlatformToken(userID, "thingiverse")
 
 	progress("fetching_metadata", "", 0, 0)
-	thingData, _ := thingiverseAPI("https://api.thingiverse.com/things/"+thingID, token).(map[string]any)
+	answer, status := thingiverseAPI(ctx, "/things/"+thingID, token)
+	thingData, _ := answer.(map[string]any)
+	if status == http.StatusNotFound {
+		return Result{}, MetadataError(ThingiverseUnavailable + ":Thingiverse no longer offers this model. " +
+			"It was deleted or set to private.")
+	}
 	if coerce.Text(thingData["name"]) == "" {
 		if token == "" {
 			return Result{}, fmt.Errorf("Thingiverse requires an App Token even for public models. " +
 				"Create one at thingiverse.com/apps/create, then add it in Account Settings → Platforms → Thingiverse.")
+		}
+		if status != http.StatusUnauthorized && status != http.StatusForbidden {
+			return Result{}, MetadataError("Thingiverse did not answer for thing %s (HTTP %d).", thingID, status)
 		}
 		return Result{}, MetadataError("error.thingiverse_auth_failed:Thingiverse API returned no data for thing %s. "+
 			"Your token may be invalid or expired. Update it in Account Settings → Platforms → Thingiverse.", thingID)
@@ -64,9 +76,10 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 	}
 
 	// From the dedicated images endpoint, largest size preferred.
-	allImageURLs := thingiverse.collectImageURLs(thingID, token, thingData)
+	allImageURLs := thingiverse.collectImageURLs(ctx, thingID, token, thingData)
 
-	fileList, _ := thingiverseAPI("https://api.thingiverse.com/things/"+thingID+"/files", token).([]any)
+	fileListAnswer, _ := thingiverseAPI(ctx, "/things/"+thingID+"/files", token)
+	fileList, _ := fileListAnswer.([]any)
 	if len(fileList) == 0 {
 		return Result{}, FilesError("No files found for Thingiverse thing %s", thingID)
 	}
@@ -88,12 +101,13 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 		filesToDownload = all
 	}
 
-	tempDir, failure := makeTempDir(owner.Layout)
+	tempDir, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return Result{}, failure
 	}
 
 	var files []DownloadedFile
+	var missing []string
 	total := len(filesToDownload)
 	progress("downloading_files", "", 0, total)
 	for index, fileEntry := range filesToDownload {
@@ -103,6 +117,7 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 			fileName = fmt.Sprintf("file_%d", len(files))
 		}
 		if downloadURL == "" {
+			missing = append(missing, fileName)
 			continue
 		}
 
@@ -110,11 +125,11 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 		// or HTML instead of a file - retry via Tor with a route change, since datacenter
 		// IPs are partly blocked and Tor exits are blocked by Thingiverse itself.
 		authHeader := map[string]string{"Authorization": "Bearer " + token}
-		tempPath := filepath.Join(tempDir, sanitizeFileName(fileName))
-		stored := downloadFileTo(downloadClient(), downloadURL, tempPath, authHeader)
+		tempPath := freeTempPath(tempDir, fileName)
+		stored := downloadFileTo(ctx, downloadClient(), downloadURL, tempPath, authHeader)
 		if !stored {
-			for attempt := 1; attempt <= 3; attempt++ {
-				if thingiverse.torDownloadFileTo(downloadURL, tempPath, authHeader) {
+			for attempt := 1; attempt <= 3 && thingiverse.Tor != nil; attempt++ {
+				if thingiverse.torDownloadFileTo(ctx, downloadURL, tempPath, authHeader) {
 					stored = true
 					break
 				}
@@ -122,6 +137,7 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 			}
 		}
 		if !stored {
+			missing = append(missing, fileName)
 			continue
 		}
 		files = append(files, DownloadedFile{TempPath: tempPath, Name: fileName})
@@ -135,7 +151,7 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 	var allImagePaths []string
 	progress("downloading_images", "", 0, len(allImageURLs))
 	for index, imageURL := range allImageURLs {
-		if storedPath := downloadCover(owner.Layout, imageURL); storedPath != "" {
+		if storedPath := downloadCover(ctx, owner.Layout, imageURL); storedPath != "" {
 			allImagePaths = append(allImagePaths, storedPath)
 		}
 		progress("downloading_images", "", index+1, len(allImageURLs))
@@ -154,13 +170,15 @@ func (thingiverse Thingiverse) Download(sourceURL string, owner Owner, progress 
 		AllImages:   allImagePaths,
 		Tags:        tags,
 		Files:       files,
+		Missing:     missing,
 	}, nil
 }
 
 // collectImageURLs prefers the largest size and falls back to default_image.
-func (thingiverse Thingiverse) collectImageURLs(thingID, token string, thingData map[string]any) []string {
+func (thingiverse Thingiverse) collectImageURLs(ctx context.Context, thingID, token string, thingData map[string]any) []string {
 	var urls []string
-	imageList, _ := thingiverseAPI("https://api.thingiverse.com/things/"+thingID+"/images", token).([]any)
+	imageListAnswer, _ := thingiverseAPI(ctx, "/things/"+thingID+"/images", token)
+	imageList, _ := imageListAnswer.([]any)
 	for _, rawImage := range imageList {
 		imageMap, ok := rawImage.(map[string]any)
 		if !ok {
@@ -212,7 +230,8 @@ func (thingiverse Thingiverse) ValidateReason(credentials Credentials) string {
 		return "error.platform_invalid_token"
 	}
 	// 1) Token valid? /users/me must return the own account.
-	me, _ := thingiverseAPI("https://api.thingiverse.com/users/me", credentials.Token).(map[string]any)
+	meAnswer, _ := thingiverseAPI(context.Background(), "/users/me", credentials.Token)
+	me, _ := meAnswer.(map[string]any)
 	if coerce.Text(me["name"]) == "" {
 		logx.Warnf("[tv-validate] token invalid: /users/me keys=%v", mapKeys(me))
 		return "error.platform_invalid_token"
@@ -221,7 +240,8 @@ func (thingiverse Thingiverse) ValidateReason(credentials Credentials) string {
 	// /users/{username}/likes, and a typo would silently run into the void. Checked
 	// for resolvability, not equality: the own display name may differ.
 	if credentials.Email != "" {
-		resolvedUser, _ := thingiverseAPI("https://api.thingiverse.com/users/"+url.PathEscape(credentials.Email), credentials.Token).(map[string]any)
+		resolvedUserAnswer, _ := thingiverseAPI(context.Background(), "/users/"+url.PathEscape(credentials.Email), credentials.Token)
+		resolvedUser, _ := resolvedUserAnswer.(map[string]any)
 		if coerce.Text(resolvedUser["name"]) == "" {
 			logx.Warnf("[tv-validate] username %q not resolvable, keys=%v", credentials.Email, mapKeys(resolvedUser))
 			return "error.platform_invalid_username"

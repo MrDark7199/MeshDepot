@@ -6,8 +6,8 @@ package platforms
 // from browser downloads as well as captured responses; ZIPs are extracted.
 
 import (
-	"archive/zip"
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -68,7 +68,7 @@ type capturedFile struct {
 	data []byte
 }
 
-func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
+func (cults3d Cults3D) Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
 	// The numeric id is only for credentials; every path comes from owner.Layout.
 	userID := owner.ID
 	if progress == nil {
@@ -91,7 +91,7 @@ func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(ste
 
 	progress("authenticating", "", 0, 0)
 	progress("fetching_metadata", "", 0, 0)
-	htmlBody, _ := directGet(sourceURL, map[string]string{"User-Agent": cults3dUserAgent})
+	htmlBody, _ := directGet(ctx, sourceURL, map[string]string{"User-Agent": cults3dUserAgent})
 	meta := parseCults3dMetadata(string(htmlBody), sourceURL)
 
 	// Preferred: an ordered model has a ready download URL in the GraphQL API, which
@@ -99,19 +99,19 @@ func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(ste
 	// rod-Chromium is blocked by Cloudflare during login.
 	var captured []capturedFile
 	if nickname, apiKey := cults3d.cults3dAPICreds(userID); nickname != "" && apiKey != "" {
-		if downloadURL := cults3dOrderDownloadURL(nickname, apiKey, modelSlug); downloadURL != "" {
+		if downloadURL := cults3dOrderDownloadURL(ctx, nickname, apiKey, modelSlug); downloadURL != "" {
 			progress("downloading_files", "", 0, 0)
 			cookieJar := cults3d.cults3dCookieJar(userID)
 
 			// Fastest: a direct GET with the cached cookie jar, no browser, for as long as
 			// the clearance is valid.
 			if cookieJar != "" {
-				captured = cults3dDirectDownload(cookieJar, downloadURL)
+				captured = cults3dDirectDownload(ctx, cookieJar, downloadURL)
 			}
 
 			// Fallback: Firefox resolver, which solves CF and reseeds the jar.
 			if len(captured) == 0 && cults3d.Cfg.PlaywrightURL != "" {
-				files, newJar := cults3dFirefoxDownload(cults3d.Cfg.PlaywrightURL, username, password, cookieJar, []string{downloadURL})
+				files, newJar := cults3dFirefoxDownload(ctx, cults3d.Cfg.PlaywrightURL, username, password, cookieJar, []string{downloadURL})
 				captured = files
 				if newJar != "" && newJar != cookieJar {
 					cults3d.saveCults3dCookieJar(userID, newJar)
@@ -141,7 +141,7 @@ func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(ste
 			"The model may be paid or member-only. Check your account in Account Settings → Platforms → Cults3D.")
 	}
 
-	tempDir, failure := makeTempDir(owner.Layout)
+	tempDir, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return Result{}, failure
 	}
@@ -155,7 +155,7 @@ func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(ste
 	// Resolve imgproxy URLs to direct CDN URLs and deduplicate.
 	resolved := uniqueStrings(mapStrings(meta.imageURLs, resolveCults3dImageURL))
 	progress("downloading_images", "", 0, len(resolved))
-	allImages := downloadAllImages(owner.Layout, resolved, progress)
+	allImages := downloadAllImages(ctx, owner.Layout, resolved, progress)
 	var coverPath string
 	if len(allImages) > 0 {
 		coverPath = allImages[0]
@@ -324,80 +324,15 @@ func resolveCults3dImageURL(imageURL string) string {
 // saveCapturedFiles writes the collected files into tempDir, extracting ZIPs.
 func saveCapturedFiles(tempDir string, captured []capturedFile) []DownloadedFile {
 	var files []DownloadedFile
+	usedNames := map[string]bool{}
+	budget := NewArchiveBudget()
 	for _, capturedEntry := range captured {
 		if len(capturedEntry.data) < minValidFileBytes {
 			continue
 		}
-		if strings.EqualFold(filepath.Ext(capturedEntry.name), ".zip") {
-			files = append(files, extractZip(tempDir, capturedEntry.data)...)
-			continue
-		}
-		destination := filepath.Join(tempDir, sanitizeFileName(capturedEntry.name))
+		destination := freeTempPath(tempDir, capturedEntry.name)
 		if os.WriteFile(destination, capturedEntry.data, 0o664) == nil {
-			files = append(files, DownloadedFile{TempPath: destination, Name: capturedEntry.name})
-		}
-	}
-	return files
-}
-
-// extractZip extracts an archive held in memory.
-func extractZip(tempDir string, data []byte) []DownloadedFile {
-	zipReader, failure := zip.NewReader(bytes.NewReader(data), int64(len(data)))
-	if failure != nil {
-		return nil
-	}
-	var files []DownloadedFile
-	for _, zipFile := range zipReader.File {
-		if zipFile.FileInfo().IsDir() {
-			continue
-		}
-		readCloser, failure := zipFile.Open()
-		if failure != nil {
-			continue
-		}
-		destination := filepath.Join(tempDir, sanitizeFileName(filepath.Base(zipFile.Name)))
-		output, failure := os.Create(destination)
-		if failure != nil {
-			readCloser.Close()
-			continue
-		}
-		_, _ = io.Copy(output, readCloser)
-		output.Close()
-		readCloser.Close()
-		if fileInfo, failure := os.Stat(destination); failure == nil && fileInfo.Size() > 0 {
-			files = append(files, DownloadedFile{TempPath: destination, Name: filepath.Base(zipFile.Name)})
-		}
-	}
-	return files
-}
-
-// extractZipFile extracts an archive from disk, for ones too large to hold.
-func extractZipFile(tempDir, zipPath string) []DownloadedFile {
-	zipReader, failure := zip.OpenReader(zipPath)
-	if failure != nil {
-		return nil
-	}
-	defer zipReader.Close()
-	var files []DownloadedFile
-	for _, zipFile := range zipReader.File {
-		if zipFile.FileInfo().IsDir() {
-			continue
-		}
-		readCloser, failure := zipFile.Open()
-		if failure != nil {
-			continue
-		}
-		destination := filepath.Join(tempDir, sanitizeFileName(filepath.Base(zipFile.Name)))
-		output, failure := os.Create(destination)
-		if failure != nil {
-			readCloser.Close()
-			continue
-		}
-		_, _ = io.Copy(output, readCloser)
-		output.Close()
-		readCloser.Close()
-		if fileInfo, failure := os.Stat(destination); failure == nil && fileInfo.Size() > 0 {
-			files = append(files, DownloadedFile{TempPath: destination, Name: filepath.Base(zipFile.Name)})
+			files = append(files, unpackIfArchive(tempDir, destination, capturedEntry.name, usedNames, budget)...)
 		}
 	}
 	return files
@@ -693,7 +628,7 @@ func cults3dCartPost(page *rod.Page, cartPostURL, csrfToken string) {
 	}.Encode()
 	// directPost follows redirects and the final URL is not available in the
 	// response, so the orders list is checked afterwards.
-	directPost(cartPostURL, form, map[string]string{
+	directPost(context.Background(), cartPostURL, form, map[string]string{
 		"User-Agent":   cults3dUserAgent,
 		"Content-Type": "application/x-www-form-urlencoded",
 		"Cookie":       strings.Join(cookiePairs, "; "),
@@ -849,9 +784,9 @@ func cults3dRespName(responseURL, contentDisposition string) string {
 
 // cults3dOrderDownloadURL asks the GraphQL API for the download URL of the order
 // belonging to a slug. Empty when the model has not been ordered.
-func cults3dOrderDownloadURL(nickname, apiKey, slug string) string {
+func cults3dOrderDownloadURL(ctx context.Context, nickname, apiKey, slug string) string {
 	const query = `query={ myself { ordersBatch(limit:100){ results { lines { downloadUrl creation { slug } } } } } }`
-	request, failure := http.NewRequest(http.MethodPost, "https://cults3d.com/graphql", strings.NewReader(query))
+	request, failure := http.NewRequestWithContext(ctx, http.MethodPost, "https://cults3d.com/graphql", strings.NewReader(query))
 	if failure != nil {
 		return ""
 	}
@@ -893,12 +828,12 @@ func cults3dOrderDownloadURL(nickname, apiKey, slug string) string {
 
 // cults3dFirefoxDownload lets the resolver sidecar visit the download URLs and
 // collect the files; the web session is needed and Firefox passes Cloudflare.
-func cults3dFirefoxDownload(playwrightURL, email, password, cookieJar string, urls []string) ([]capturedFile, string) {
+func cults3dFirefoxDownload(ctx context.Context, playwrightURL, email, password, cookieJar string, urls []string) ([]capturedFile, string) {
 	requestBody, _ := json.Marshal(map[string]any{
 		"email": email, "password": password, "urls": urls, "cookieJar": cookieJar,
 	})
 	endpoint := strings.TrimRight(playwrightURL, "/") + "/download/cults3d-url"
-	request, failure := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(requestBody))
+	request, failure := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBody))
 	if failure != nil {
 		return nil, ""
 	}
@@ -934,8 +869,8 @@ func cults3dFirefoxDownload(playwrightURL, email, password, cookieJar string, ur
 // cults3dDirectDownload fetches the file with the cached cookie jar and no
 // browser. Returns nil when HTML arrives instead - a Cloudflare challenge or a
 // login redirect - and the Firefox fallback takes over.
-func cults3dDirectDownload(cookieJar, downloadURL string) []capturedFile {
-	request, failure := http.NewRequest(http.MethodGet, downloadURL, nil)
+func cults3dDirectDownload(ctx context.Context, cookieJar, downloadURL string) []capturedFile {
+	request, failure := http.NewRequestWithContext(ctx, http.MethodGet, downloadURL, nil)
 	if failure != nil {
 		return nil
 	}

@@ -133,6 +133,9 @@ func (server *Server) UsersChangePassword(responseWriter http.ResponseWriter, re
 	var body struct {
 		Current string `json:"current_password"`
 		New     string `json:"new_password"`
+		// RevokeKeys ends the account's API keys along with its sessions. Asked for
+		// rather than implied: a slicer or the browser extension stops working.
+		RevokeKeys bool `json:"revoke_api_keys"`
 	}
 	_ = httpx.DecodeJSON(request, &body)
 	if body.Current == "" || body.New == "" {
@@ -155,7 +158,7 @@ func (server *Server) UsersChangePassword(responseWriter http.ResponseWriter, re
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.wrong_password")
 		return
 	}
-	server.setPassword(responseWriter, currentUserID, body.New, "Password changed")
+	server.setPassword(responseWriter, request, currentUserID, body.New, body.RevokeKeys, "Password changed")
 }
 
 // UsersForcePassword sets a new password without the old one, for
@@ -185,26 +188,45 @@ func (server *Server) UsersForcePassword(responseWriter http.ResponseWriter, req
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
 		return
 	}
-	server.setPassword(responseWriter, currentUserID, body.New, "Password set")
+	server.setPassword(responseWriter, request, currentUserID, body.New, false, "Password set")
 }
 
 // setPassword writes the new hash and clears must_change_password. Every
 // existing session is invalidated - a hijacked one is locked out and the id
 // rotates against fixation - and a fresh session is issued on this response, so
 // the user stays logged in on the current device.
-func (server *Server) setPassword(responseWriter http.ResponseWriter, currentUserID int, newPassword, message string) {
+func (server *Server) setPassword(responseWriter http.ResponseWriter, request *http.Request, currentUserID int, newPassword string, revokeKeys bool, message string) {
 	hash, failure := auth.HashPassword(newPassword)
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
 	}
-	if _, failure := server.DB.Exec("UPDATE users SET hash = ?, must_change_password = 0 WHERE id = ?", hash, currentUserID); failure != nil {
+	if failure := server.storePassword(currentUserID, hash, false, revokeKeys); failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
 	}
-	server.Auth.Sessions().DeleteAllForUser(currentUserID)
-	server.Auth.Sessions().StartForUser(responseWriter, currentUserID, false)
+	server.Auth.Sessions().Renew(responseWriter, request, currentUserID)
 	httpx.SuccessMessage(responseWriter, nil, message)
+}
+
+// storePassword writes a password hash and, when asked to, revokes the
+// account's API keys with it - both or neither.
+func (server *Server) storePassword(accountID int, hash string, mustChange, revokeKeys bool) error {
+	transaction, failure := server.DB.Begin()
+	if failure != nil {
+		return failure
+	}
+	defer transaction.Rollback()
+	if _, failure := transaction.Exec("UPDATE users SET hash = ?, must_change_password = ? WHERE id = ?", hash, mustChange, accountID); failure != nil {
+		return failure
+	}
+	if revokeKeys {
+		if _, failure := transaction.Exec(
+			"UPDATE api_keys SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL", accountID); failure != nil {
+			return failure
+		}
+	}
+	return transaction.Commit()
 }
 
 var avatarMime = map[string]string{

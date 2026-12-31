@@ -14,6 +14,7 @@ import { TabStats } from '../components/account/TabStats'
 import { TabSync } from '../components/account/TabSync'
 import { TabInfo } from '../components/server/TabInfo'
 import { TabMail } from '../components/server/TabMail'
+import { TabSignInSecurity } from '../components/server/TabSignInSecurity'
 import { TabSso } from '../components/server/TabSso'
 import { TabStats as TabServerStats } from '../components/server/TabStats'
 import { TabSync as TabServerSync } from '../components/server/TabSync'
@@ -56,6 +57,7 @@ export function SettingsPage(props: SettingsPageProps) {
     { key: 'server-stats', label: 'admin_tab_stats', page: () => <TabServerStats /> },
     { key: 'server-users', label: 'admin_tab_users', page: () => <TabUsers showToast={toast} /> },
     { key: 'server-settings', label: 'admin_tab_settings', page: () => <TabServerSync showToast={toast} /> },
+    { key: 'server-signin', label: 'factor_tab', page: () => <TabSignInSecurity showToast={toast} onUserUpdate={update} /> },
     { key: 'server-sso', label: 'set_sso', page: () => <TabSso showToast={toast} /> },
     { key: 'server-mail', label: 'set_tab_mail', page: () => <TabMail showToast={toast} /> },
     { key: 'server-translation', label: 'admin_tab_translation', page: () => <TabTranslation showToast={toast} /> },

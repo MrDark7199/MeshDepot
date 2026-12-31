@@ -7,6 +7,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"meshdepot/internal/dbutil"
@@ -15,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"meshdepot/internal/activity"
 	"meshdepot/internal/health"
 	"meshdepot/internal/jobqueue"
 	"meshdepot/internal/notify"
@@ -68,6 +70,9 @@ var permanentErrors = []string{
 	"_no_token", "_auth_failed", "_restricted", "_requires_purchase", "_no_files",
 	// A full account will not empty itself; retrying only repeats the refusal.
 	"error.storage_quota_exceeded",
+	// A share link from another MeshDepot that will not become a different one.
+	"error.share_link_gone", "error.share_link_private", "error.share_link_invalid",
+	"error.duplicate_design", "error.archive_too_large",
 }
 
 func isPermanent(message string) bool {
@@ -100,8 +105,9 @@ func isSoftRateLimit(message string) bool {
 type QueueWorker struct {
 	DB *sql.DB
 	// Process runs the platform download and the saving, and returns the new
-	// design_id. Injected by main.go.
-	Process func(Job) (int, error)
+	// design_id. It asks activity.Commit before it stores anything. Injected by
+	// main.go.
+	Process func(context.Context, Job) (int, error)
 	// CooldownFor returns the cooldown of a platform in seconds (from app_settings).
 	CooldownFor func(platform string) int
 	// Heartbeat records the loop's liveness for the health endpoint. Wired by
@@ -114,18 +120,21 @@ type QueueWorker struct {
 	// success or once a block is triggered. In memory on purpose: the block itself
 	// has to survive a restart and lives in app_settings via queuestate.
 	blockStrikes map[string]int
+	// running holds the context of every job in progress, by job id.
+	running map[int]context.Context
 
 	// finished is closed when the loop has left after stop - see Wait.
 	finished chan struct{}
 }
 
-func NewQueueWorker(db *sql.DB, process func(Job) (int, error), cooldownFor func(string) int) *QueueWorker {
+func NewQueueWorker(db *sql.DB, process func(context.Context, Job) (int, error), cooldownFor func(string) int) *QueueWorker {
 	return &QueueWorker{
 		DB:           db,
 		Process:      process,
 		CooldownFor:  cooldownFor,
 		cooldowns:    map[string]time.Time{},
 		blockStrikes: map[string]int{},
+		running:      map[int]context.Context{},
 		finished:     make(chan struct{}),
 	}
 }
@@ -214,11 +223,23 @@ func (queueWorker *QueueWorker) Wait(limit time.Duration) bool {
 	}
 }
 
-// procTimeout limits a single download, typically a blocked headless browser or
-// a dead Tor connection. A timeout counts as a failed attempt.
-const procTimeout = 10 * time.Minute
+// Variables so tests need not wait.
+var (
+	// stallTimeout is how long a job may show no sign of life - no byte, no answer,
+	// no step - before it counts as hanging, typically a blocked headless browser or
+	// a dead connection. How long it takes in all does not matter. Longer than the
+	// longest single step, a browser download through the resolver.
+	stallTimeout = 10 * time.Minute
+	// abortGrace is how long an aborted job may take to notice.
+	abortGrace = 30 * time.Second
+)
 
-// procResult bundles the result of a Process call for the timeout select.
+var (
+	errStalled   = errors.New("error.timeout")
+	errCancelled = errors.New("cancelled by the member")
+)
+
+// procResult bundles the result of a Process call.
 type procResult struct {
 	designID int
 	failure  error
@@ -242,17 +263,30 @@ func (queueWorker *QueueWorker) process(job Job) {
 	// misread as a dead loop. The registry counts overlapping runners.
 	endBusy := queueWorker.Heartbeat.Working(health.QueueWorker)
 	defer endBusy()
-	queueWorker.markCooldown(job.Platform)
+	// Another MeshDepot needs no pacing. A failed job still waits before its next try.
+	if job.Platform != platforms.SharedLinkPlatform {
+		queueWorker.markCooldown(job.Platform)
+	}
 
-	// Buffered, so a late-returning goroutine does not block forever; its result is
-	// discarded after the timeout.
+	ctx, stop := activity.Watch(context.Background(), stallTimeout, errStalled)
+	defer stop()
+	queueWorker.setRunning(job.ID, ctx)
+	defer queueWorker.setRunning(job.ID, nil)
+	// Cancelled between the claim and the line above, where Cancel could not see it.
+	var queued int
+	if queueWorker.DB.QueryRow("SELECT COUNT(*) FROM job_queue WHERE id=?", job.ID).Scan(&queued) == nil && queued == 0 {
+		return
+	}
+
+	// Buffered, so a goroutine that returns too late does not block forever; its
+	// result is discarded.
 	done := make(chan procResult, 1)
 	go func() {
 		// A panic inside Process - unchecked type assertions on foreign platform JSON -
 		// would otherwise take the process down. Reported as a normal job failure.
 		result := procResult{failure: errDownloadPanicked}
 		safego.Run("download-worker.Process", func() {
-			designID, failure := queueWorker.Process(job)
+			designID, failure := queueWorker.Process(ctx, job)
 			result = procResult{designID: designID, failure: failure}
 		})
 		done <- result
@@ -263,16 +297,30 @@ func (queueWorker *QueueWorker) process(job Job) {
 	select {
 	case result := <-done:
 		designID, failure = result.designID, result.failure
-	case <-time.After(procTimeout):
+	case <-ctx.Done():
+		// Given a moment to leave, so the next job of this platform does not start
+		// beside it. Whatever it still returns, it has stored nothing: Process asks
+		// activity.Commit first, and after that the context no longer ends.
+		select {
+		case <-done:
+		case <-time.After(abortGrace):
+		}
+	}
+	if errors.Is(context.Cause(ctx), errCancelled) {
+		// The row is gone, and whoever cancelled it knows.
+		logx.Infof("[worker] Job #%d (%s): cancelled. URL=%s", job.ID, job.Platform, job.SourceURL)
+		return
+	}
+	if ctx.Err() != nil {
 		queueWorker.markCooldown(job.Platform) // block the platform from now on (hang = overload/block)
 		final := job.RetryCount+1 >= MaxRetries
 		suffix := "will be retried"
 		if final {
 			suffix = "marked as permanently failed"
 		}
-		logx.Errorf("[worker] Job #%d (%s): download TIMEOUT after %s - aborted so the "+
+		logx.Errorf("[worker] Job #%d (%s): no sign of life for %s - aborted so the "+
 			"queue keeps running (hanging browser/network?). URL=%s attempt %d/%d, %s.",
-			job.ID, job.Platform, procTimeout, job.SourceURL, job.RetryCount+1, MaxRetries, suffix)
+			job.ID, job.Platform, stallTimeout, job.SourceURL, job.RetryCount+1, MaxRetries, suffix)
 		if final {
 			dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='failed', error_msg='error.timeout', done_at=CURRENT_TIMESTAMP WHERE id=?", job.ID)
 			queueWorker.notifyFailed(job, "error.timeout")
@@ -280,6 +328,13 @@ func (queueWorker *QueueWorker) process(job Job) {
 			dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='pending', started_at=NULL, retry_count=retry_count+1, error_msg='error.timeout' WHERE id=?", job.ID)
 		}
 		return
+	}
+
+	// Files were stored, but the platform stopped answering before the last one:
+	// done for the job, a strike for the platform.
+	var interrupted *platforms.InterruptedError
+	if errors.As(failure, &interrupted) {
+		failure = nil
 	}
 
 	if failure != nil {
@@ -318,6 +373,14 @@ func (queueWorker *QueueWorker) process(job Job) {
 	}
 	dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='done', progress=100, error_msg=NULL, design_id=?, done_at=CURRENT_TIMESTAMP WHERE id=?", designID, job.ID)
 	queueWorker.notifyDone(job, designID)
+	if interrupted != nil {
+		queueWorker.markCooldown(job.Platform)
+		if queueWorker.registerBlockStrike(job.Platform, interrupted.Error()) {
+			logx.Warnf("[worker] Job #%d (%s): stopped by the platform before the last file - its queue is auto-paused. "+
+				"URL=%s detail: %v", job.ID, job.Platform, job.SourceURL, interrupted)
+		}
+		return
+	}
 	// The platform is answering normally again, so a later isolated hit starts fresh.
 	queueWorker.clearBlockStrikes(job.Platform)
 }
@@ -387,8 +450,12 @@ func (queueWorker *QueueWorker) notifyDone(job Job, designID int) {
 		name = stored
 	}
 	designReference := designID
-	notify.User(queueWorker.DB, job.UserID, "download_done",
-		"Download finished", name, &designReference)
+	title := "Download finished"
+	if missing := platforms.MissingFiles(queueWorker.DB, designID); len(missing) > 0 {
+		title = "Download finished with files missing"
+		name += "\n" + platforms.DescribeMissing(missing)
+	}
+	notify.User(queueWorker.DB, job.UserID, "download_done", title, name, &designReference)
 }
 
 // readableError turns <key>:<sentence> into the sentence. Notification bodies
@@ -467,13 +534,42 @@ func (queueWorker *QueueWorker) logFailure(job Job, failure error, final bool) {
 	}
 }
 
-// ResetStuck resets running jobs that run too long, or marks them failed.
+func (queueWorker *QueueWorker) setRunning(jobID int, ctx context.Context) {
+	queueWorker.mutex.Lock()
+	defer queueWorker.mutex.Unlock()
+	if ctx == nil {
+		delete(queueWorker.running, jobID)
+		return
+	}
+	queueWorker.running[jobID] = ctx
+}
+
+// Cancel stops a job in progress; the caller has removed its row. One that is
+// already storing its files finishes that - half a design helps nobody.
+func (queueWorker *QueueWorker) Cancel(jobID int) {
+	queueWorker.mutex.Lock()
+	ctx := queueWorker.running[jobID]
+	queueWorker.mutex.Unlock()
+	if ctx != nil {
+		activity.Cancel(ctx, errCancelled)
+	}
+}
+
+// ResetStuck resets jobs left behind as running by a process that is gone, or
+// marks them failed. The ones this process works on are left to it: they may
+// take as long as they need, and process notices when one hangs.
 func (queueWorker *QueueWorker) ResetStuck() {
 	cutoff := time.Now().Add(-stuckTimeout).UTC().Format("2006-01-02 15:04:05")
-	dbutil.ExecLogged(queueWorker.DB, `UPDATE job_queue SET status='pending', retry_count=retry_count+1
-		WHERE status='running' AND (started_at IS NULL OR started_at < ?) AND retry_count < ?`, cutoff, MaxRetries)
-	dbutil.ExecLogged(queueWorker.DB, `UPDATE job_queue SET status='failed', error_msg='error.timeout', done_at=CURRENT_TIMESTAMP
-		WHERE status='running' AND (started_at IS NULL OR started_at < ?) AND retry_count >= ?`, cutoff, MaxRetries)
+	abandoned := "status='running' AND (started_at IS NULL OR started_at < ?)"
+	queueWorker.mutex.Lock()
+	for jobID := range queueWorker.running {
+		abandoned += " AND id <> " + strconv.Itoa(jobID)
+	}
+	queueWorker.mutex.Unlock()
+	dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='pending', retry_count=retry_count+1 WHERE "+
+		abandoned+" AND retry_count < ?", cutoff, MaxRetries)
+	dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='failed', error_msg='error.timeout', done_at=CURRENT_TIMESTAMP WHERE "+
+		abandoned+" AND retry_count >= ?", cutoff, MaxRetries)
 }
 
 // jobColumns and scanJob are the one way a job is read, for every claim below.

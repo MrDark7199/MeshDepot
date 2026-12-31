@@ -8,12 +8,12 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
+	"slices"
 	"strings"
-	"time"
 
 	"meshdepot/internal/blobstore"
 	"meshdepot/internal/dbutil"
@@ -22,7 +22,12 @@ import (
 	"meshdepot/internal/storage"
 )
 
-var unsafeChars = regexp.MustCompile(`[^\w\-./() ]`)
+// unsafeChars is what a stored name does not keep. Letters of every script stay:
+// a folder called "Füße" is not to come out as "F__e".
+var unsafeChars = regexp.MustCompile(`[^\p{L}\p{M}\p{N}_\-./() ]`)
+
+// asciiOnly is the rule names were stored under before.
+var asciiOnly = regexp.MustCompile(`[^\w\-./() ]`)
 
 // nullIfEmpty stores an empty string as SQL NULL, so a file without print
 // settings is distinguishable from one whose settings are empty.
@@ -42,12 +47,28 @@ type storedEntry struct {
 	size                  int64
 }
 
+// publishedNames lists what a version directory already holds, in the form
+// UniqueName asks for.
+func publishedNames(versionDir string) map[string]bool {
+	taken := map[string]bool{}
+	_ = filepath.WalkDir(versionDir, func(path string, item fs.DirEntry, failure error) error {
+		if failure == nil && !item.IsDir() {
+			if relative, failure := filepath.Rel(versionDir, path); failure == nil {
+				taken[strings.ToLower(filepath.ToSlash(relative))] = true
+			}
+		}
+		return nil
+	})
+	return taken
+}
+
 // storeFilesInVersion moves downloaded files into a version directory and
 // describes what landed. Shared by the first version of a design and by files
 // added to one that already exists, so both record the same kind of hash.
 func storeFilesInVersion(owner Owner, versionDir string, files []DownloadedFile) ([]storedEntry, int64) {
 	var entries []storedEntry
 	var totalBytes int64
+	taken := publishedNames(versionDir)
 	for _, file := range files {
 		fileInfo, failure := os.Stat(file.TempPath)
 		if failure != nil || fileInfo.Size() == 0 {
@@ -58,11 +79,9 @@ func storeFilesInVersion(owner Owner, versionDir string, files []DownloadedFile)
 		if relativePath == "" || !withinBase(versionDir, destination) {
 			continue
 		}
-		if _, failure := os.Stat(destination); failure == nil {
-			extension := filepath.Ext(relativePath)
-			relativePath = strings.TrimSuffix(relativePath, extension) + "_" + strconv.FormatInt(time.Now().Unix(), 10) + extension
-			destination = filepath.Join(versionDir, relativePath)
-		}
+		relativePath = UniqueName(relativePath, taken)
+		taken[strings.ToLower(relativePath)] = true
+		destination = filepath.Join(versionDir, relativePath)
 		blob, failure := storeAndLink(owner.Layout, file.TempPath, destination)
 		if failure != nil || blob.SizeBytes == 0 {
 			continue
@@ -82,7 +101,7 @@ func storeFilesInVersion(owner Owner, versionDir string, files []DownloadedFile)
 }
 
 // SaveDownload writes a download result into the library and returns the
-// design_id: the design row, the files under {root}/{uid}/stl/{designId}/1.0,
+// design_id: the design row, the files under {root}/{uid}/stl/{designId}/{version},
 // the design_files entries, tags and images.
 func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Result) (int, error) {
 	// The cover is only published once the design id exists, since it decides the
@@ -100,9 +119,9 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 		return 0, failure
 	}
 
-	// Idempotent against source_url: a download that hit procTimeout is re-queued,
-	// but the timed-out goroutine keeps running and would insert a second design.
-	// First writer wins; the late one returns the existing id.
+	// Idempotent against source_url: the browser extension may have imported the
+	// same design while this download ran. First writer wins; the late one returns
+	// the existing id.
 	if sourceURL != "" {
 		var existingID int
 		failure := transaction.QueryRow("SELECT id FROM designs WHERE user_id = ? AND source_url = ? LIMIT 1",
@@ -137,16 +156,21 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 	// Set right away, or the auto-sync immediately re-syncs a freshly downloaded
 	// design and keeps creating versions.
 	insertResult, failure := transaction.Exec(
-		`INSERT INTO designs (user_id, public_id, name, description, source_url, source_platform, source_id, author, cover_path, last_synced_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
-		owner.ID, publicid.New(), result.Name, nullStr(result.Description), sourceURL, platform, nullStr(result.SourceID), nullStr(result.Author), coverPath)
+		`INSERT INTO designs (user_id, public_id, name, description, source_url, source_platform, source_id, author, category, license, print_time_minutes, cover_path, last_synced_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?, CURRENT_TIMESTAMP)`,
+		owner.ID, publicid.New(), result.Name, nullStr(result.Description), nullStr(sourceURL), platform, nullStr(result.SourceID), nullStr(result.Author),
+		nullStr(result.Category), nullStr(result.License), result.PrintTimeMinutes, coverPath)
 	if failure != nil {
 		return 0, failure
 	}
 	insertedID, _ := insertResult.LastInsertId()
 	designID := int(insertedID)
 
-	versionDir = owner.Layout.Version(designID, "1.0")
+	version := result.Version
+	if version == "" {
+		version = "1.0"
+	}
+	versionDir = owner.Layout.Version(designID, version)
 	_ = storage.MkdirAll(versionDir)
 
 	entries, totalBytes := storeFilesInVersion(owner, versionDir, result.Files)
@@ -156,8 +180,8 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 
 	versionResult, failure := transaction.Exec(
 		`INSERT INTO design_files (design_id, version, filename, path, size_bytes, file_count, is_current, notes)
-		 VALUES (?, '1.0', ?, ?, ?, ?, 1, 'Downloaded')`,
-		designID, entries[0].filename, owner.Layout.Rel(versionDir), totalBytes, len(entries))
+		 VALUES (?, ?, ?, ?, ?, ?, 1, 'Downloaded')`,
+		designID, version, entries[0].filename, owner.Layout.Rel(versionDir), totalBytes, len(entries))
 	if failure != nil {
 		return 0, failure
 	}
@@ -321,6 +345,7 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		size                  int64
 	}
 	var entries []syncEntry
+	taken := map[string]bool{}
 	newBlobCount := 0
 	total := len(result.Files)
 	for index, file := range result.Files {
@@ -328,7 +353,8 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		if failure != nil || fileInfo.Size() == 0 {
 			continue
 		}
-		relativePath := sanitizeRel(file.Name)
+		relativePath := UniqueName(sanitizeRel(file.Name), taken)
+		taken[strings.ToLower(relativePath)] = true
 		base := filepath.Base(relativePath)
 
 		sourceFile, failure := os.Open(file.TempPath)
@@ -363,20 +389,36 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 	if newBlobCount == 0 {
 		return false, "", 0, nil // unchanged
 	}
+	// Publishing without the content of the archive would drop files the design has,
+	// and which ones is unknown.
+	if result.MissingArchive {
+		return false, "", 0, errors.New("error.update_incomplete:The platform did not hand out every file of the update. " +
+			"The version you have stays as it is.")
+	}
 	// A file that failed to load is still on the platform, so the new version keeps
 	// the copy it has. Left out it would stay gone: its content is known from the
 	// old version, and no later sync would count it as new.
-	for _, name := range result.Missing {
+	// Documents are not part of the files either, whether they changed or not.
+	documents, failure := documentsToKeep(db, designID, result.Documents)
+	if failure != nil {
+		return false, "", 0, failure
+	}
+	for _, name := range slices.Concat(result.Missing, documents) {
 		kept := syncEntry{relativePath: sanitizeRel(name)}
 		if db.QueryRow(
 			`SELECT dfe.filename, dfe.blob_hash, dfe.file_hash, dfe.size_bytes FROM design_file_entries dfe
 			 JOIN design_files df ON df.id = dfe.design_file_id
-			 WHERE df.design_id = ? AND df.is_current = 1 AND dfe.relative_path = ?`, designID, kept.relativePath).
+			 WHERE df.design_id = ? AND df.is_current = 1 AND dfe.relative_path IN (?, ?)`,
+			designID, kept.relativePath, asciiOnly.ReplaceAllString(kept.relativePath, "_")).
 			Scan(&kept.filename, &kept.blobHash, &kept.contentHash, &kept.size) != nil || kept.blobHash == "" {
 			continue // never stored, so a later sync finds it new
 		}
 		kept.blobPath = owner.Layout.Blob(kept.blobHash)
+		if taken[strings.ToLower(kept.relativePath)] {
+			continue
+		}
 		if _, failure := os.Stat(kept.blobPath); failure == nil {
+			taken[strings.ToLower(kept.relativePath)] = true
 			entries = append(entries, kept)
 		}
 	}
@@ -635,7 +677,7 @@ func AddFilesToCurrentVersion(db *sql.DB, owner Owner, designID int, files []Dow
 	rows.Close()
 
 	// Judged before anything is stored: storeFilesInVersion steps around a name
-	// that is taken by adding a timestamp, which would let the same file in again
+	// that is taken by numbering it, which would let the same file in again
 	// and again under ever new names.
 	for _, file := range files {
 		name := filepath.Base(sanitizeRel(file.Name))

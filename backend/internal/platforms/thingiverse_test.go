@@ -1,63 +1,56 @@
 package platforms
 
-import "testing"
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
 
-func TestThingIDExtraction(t *testing.T) {
-	cases := map[string]string{
-		"https://www.thingiverse.com/thing:12345":         "12345",
-		"https://www.thingiverse.com/thing:99/files":      "99",
-		"http://thingiverse.com/Thing-42":                 "42",
-		"https://www.thingiverse.com/thing/7":             "7",
-		"https://www.thingiverse.com/designs/cool-widget": "", // no ID
-	}
-	for url, want := range cases {
-		match := thingIDPattern.FindStringSubmatch(url)
-		got := ""
-		if match != nil {
-			got = match[1]
-		}
-		if got != want {
-			t.Errorf("thingID(%q) = %q, want %q", url, got, want)
-		}
-	}
-}
+	"meshdepot/internal/crypto"
+	"meshdepot/internal/db"
+)
 
-func TestPrintableExt(t *testing.T) {
-	yes := []string{"part.stl", "model.3MF", "x.obj", "a.step", "b.STP"}
-	no := []string{"readme.txt", "image.png", "notes.pdf", "x.stlx"}
-	for _, name := range yes {
-		if !printableExtPattern.MatchString(name) {
-			t.Errorf("%q should be printable", name)
-		}
+// A deleted thing, a refused token and a server in trouble are three answers.
+func TestThingiverseTellsGoneFromRefused(t *testing.T) {
+	status := http.StatusNotFound
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(status)
+		_, _ = writer.Write([]byte(`{"error":"no"}`))
+	}))
+	defer server.Close()
+	original := thingiverseHost
+	thingiverseHost = server.URL
+	defer func() { thingiverseHost = original }()
+	database, failure := db.Open(filepath.Join(t.TempDir(), "thing.db"))
+	if failure != nil {
+		t.Fatal(failure)
 	}
-	for _, name := range no {
-		if printableExtPattern.MatchString(name) {
-			t.Errorf("%q should not be printable", name)
-		}
+	defer database.Close()
+	if failure := db.InitSchema(database); failure != nil {
+		t.Fatal(failure)
 	}
-}
+	secrets := crypto.New("test-key")
+	token, _ := secrets.Encrypt("token", 1)
+	if _, failure := database.Exec("INSERT INTO platform_accounts (user_id, platform, token, state) VALUES (1, 'thingiverse', ?, 'active')", token); failure != nil {
+		t.Fatal(failure)
+	}
+	thingiverse := Thingiverse{Deps{DB: database, Crypto: secrets}}
 
-func TestSanitizeFileName(t *testing.T) {
-	cases := map[string]string{
-		"My File (1).stl":  "My_File__1_.stl",
-		"sub/dir/part.3mf": "sub_dir_part.3mf",
-		"clean-name.stl":   "clean-name.stl",
-	}
-	for input, want := range cases {
-		if got := sanitizeFileName(input); got != want {
-			t.Errorf("sanitizeFileName(%q) = %q, want %q", input, got, want)
+	for _, step := range []struct {
+		status        int
+		gone, refused bool
+	}{{http.StatusNotFound, true, false}, {http.StatusUnauthorized, false, true}, {http.StatusBadGateway, false, false}} {
+		status = step.status
+		_, failure := thingiverse.Download(context.Background(), "https://www.thingiverse.com/thing:42", Owner{ID: 1}, nil)
+		if failure == nil {
+			t.Fatalf("status %d was no failure", step.status)
 		}
-	}
-}
-
-func TestSanitizeURL(t *testing.T) {
-	got := sanitizeURL("https://cdn.example.com/files/My File.stl?token=abc")
-	want := "https://cdn.example.com/files/My%20File.stl?token=abc"
-	if got != want {
-		t.Errorf("sanitizeURL = %q, want %q", got, want)
-	}
-	// Without scheme/host leave unchanged.
-	if got := sanitizeURL("not a url"); got != "not a url" {
-		t.Errorf("sanitizeURL passthrough = %q", got)
+		message := failure.Error()
+		if SourceGone(message) != step.gone || SourceLocked(message) != step.gone ||
+			strings.HasPrefix(message, "error.thingiverse_auth_failed") != step.refused {
+			t.Fatalf("status %d was reported as %q", step.status, message)
+		}
 	}
 }

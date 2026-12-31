@@ -1,6 +1,7 @@
 package platforms
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -68,7 +69,7 @@ func downloadMiniFactory(t *testing.T, apiStatus int, target string) (Result, []
 		t.Fatal(failure)
 	}
 	var steps []string
-	result, failure := MyMiniFactory{Deps{DB: database, Crypto: secrets, Cfg: config.Config{PlaywrightURL: resolver.URL}}}.Download(
+	result, failure := MyMiniFactory{Deps{DB: database, Crypto: secrets, Cfg: config.Config{PlaywrightURL: resolver.URL}}}.Download(context.Background(),
 		"https://www.myminifactory.com/object/3d-print-lamp-5",
 		Owner{ID: 1, Layout: storage.New(t.TempDir()).User("member")},
 		func(step, _ string, _, _ int) { steps = append(steps, step) })

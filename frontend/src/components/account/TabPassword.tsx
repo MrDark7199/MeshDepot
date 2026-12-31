@@ -1,20 +1,22 @@
 import { Show, createSignal } from 'solid-js'
 import { api } from '../../services/api'
-import { Field, Loading, Notice, SaveButton, Section } from '../../settings/ui'
+import { Field, Loading, Notice, SaveButton, Section, ToggleRow } from '../../settings/ui'
 import type { OwnSso, User } from '../../types'
 import { errorKey } from '../../utils/errorMessage'
 import { resetDirty } from '../../utils/unsavedChanges'
+import { SecondFactorSection } from './SecondFactorSection'
 import { SsoSection } from './SsoSection'
 
 /**
  * How the account signs in: its password - three fields (current, new, confirm)
- * with client-side validation before submission - and single sign-on, where the
- * server offers it.
+ * with client-side validation before submission -, its second factors, and
+ * single sign-on where the server offers it.
  */
 export function TabPassword(props: { user: User; translate: any; showToast: (message: string, variant?: string) => void }) {
   const [cur, setCur] = createSignal('')
   const [nw, setNw] = createSignal('')
   const [rep, setRep] = createSignal('')
+  const [revokeKeys, setRevokeKeys] = createSignal(false)
   const [saving, setSaving] = createSignal(false)
   const [err, setErr] = createSignal('')
   const [showCur, setShowCur] = createSignal(false)
@@ -32,7 +34,7 @@ export function TabPassword(props: { user: User; translate: any; showToast: (mes
     if (nw() !== rep()) { setErr(props.translate('validation.password_mismatch')); return }
     if (nw() === cur()) { setErr(props.translate('validation.password_same')); return }
     setSaving(true); setErr('')
-    try { await api.changePassword(props.user.id, { current_password: cur(), new_password: nw() }); props.showToast(props.translate('toast_password_changed')); resetDirty(); setCur(''); setNw(''); setRep('') }
+    try { await api.changePassword(props.user.id, { current_password: cur(), new_password: nw(), revoke_api_keys: revokeKeys() }); props.showToast(props.translate('toast_password_changed')); resetDirty(); setCur(''); setNw(''); setRep(''); setRevokeKeys(false) }
     // The server answers with an i18n key ("error.wrong_password"); printing the
     // raw message put that key on screen.
     catch (e: unknown) { setErr(props.translate(errorKey(e))) }
@@ -54,6 +56,8 @@ export function TabPassword(props: { user: User; translate: any; showToast: (mes
               value={nw()} onInput={event => setNw(event.currentTarget.value)} onKeyDown={onEnter} />
             <Field label={props.translate('set_password_repeat')} autocomplete="new-password" secret={[showNw, setShowNw]}
               value={rep()} onInput={event => setRep(event.currentTarget.value)} onKeyDown={onEnter} />
+            <ToggleRow label={props.translate('set_password_revoke_keys')} hint={props.translate('set_password_revoke_keys_hint')}
+              checked={revokeKeys()} onChange={setRevokeKeys} />
           </div>
         </Section>
         <div class="md-settings-save">
@@ -61,6 +65,7 @@ export function TabPassword(props: { user: User; translate: any; showToast: (mes
           <SaveButton onClick={save} saving={saving()} label={props.translate('set_change_password')} />
         </div>
       </Show>
+      <SecondFactorSection sso={sso()} showToast={props.showToast} />
       <Show when={sso()?.enabled && sso()}>{state => <SsoSection userId={props.user.id} sso={state()} showToast={props.showToast} onChanged={loadSso} />}</Show>
     </Show>
   )

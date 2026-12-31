@@ -124,7 +124,8 @@ func (server *Server) PlatformAccountsSave(responseWriter http.ResponseWriter, r
 	// A failed read may not count as "no account yet": that inserts a second active
 	// row and resolves the masked fields to nil, wiping the stored token.
 	existing, hasExisting, failure := dbutil.QueryMap(server.DB, `
-		SELECT id, token, username, password_encrypted, totp_secret, sync_likes, sync_collections, auto_library_sync
+		SELECT id, token, username, password_encrypted, totp_secret, sync_likes, sync_collections, auto_library_sync,
+			library_last_synced_at
 		FROM platform_accounts WHERE user_id = ? AND platform = ? AND state = 'active' LIMIT 1`, currentUserID, platform)
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
@@ -141,6 +142,13 @@ func (server *Server) PlatformAccountsSave(responseWriter http.ResponseWriter, r
 	// The server switch wins, or the response reports auto_synced although
 	// RunLibrarySyncFor drops the run.
 	shouldAutoSync := autoSync == 1 && turnedOn && (syncLikes == 1 || syncCollections == 1) && platforms.LibrarySyncEnabled(server.DB)
+	// The first sync after switching it on starts right away; switching it off and
+	// on again must not be a way around the wait.
+	lastSync := coerce.StringOr(existing["library_last_synced_at"], "")
+	if !hasExisting {
+		lastSync = server.forgottenSync(currentUserID, platform)
+	}
+	shouldAutoSync = shouldAutoSync && syncCooldownRemaining(lastSync) == 0
 
 	// The write must be reported honestly: a swallowed error leaves the user
 	// believing the credentials are stored, and the next sync fails for no visible
@@ -172,18 +180,28 @@ func (server *Server) PlatformAccountsSave(responseWriter http.ResponseWriter, r
 		if totp == nil {
 			totpEncrypted = keepIfReadable(existing["totp_secret"])
 		}
+		// A token fetched with the old login still opens the old account, and a sync
+		// would go on filling the library from there. Only where a new one can be
+		// fetched: a token entered by hand is not derived from the login.
+		loginChanged := server.credentialChanged(existing["username"], username, currentUserID) ||
+			(password != "***" && password != "" && server.credentialChanged(existing["password_encrypted"], &password, currentUserID))
+		if loginChanged && passwordEncrypted != nil && platforms.FetchesToken(platform) &&
+			(token == nil || !server.credentialChanged(existing["token"], token, currentUserID)) {
+			tokenEncrypted = nil
+		}
 		_, writeFailure = server.DB.Exec(`UPDATE platform_accounts
 			SET token = ?, username = ?, password_encrypted = ?, totp_secret = ?,
 				token_expires_at = CASE WHEN ? IS NULL THEN NULL ELSE token_expires_at END,
+				session_cookie = CASE WHEN ? THEN NULL ELSE session_cookie END,
 				sync_likes = ?, sync_collections = ?, auto_library_sync = ?, updated_at = CURRENT_TIMESTAMP
 			WHERE id = ?`,
-			tokenEncrypted, userEncrypted, passwordEncrypted, totpEncrypted, tokenEncrypted,
+			tokenEncrypted, userEncrypted, passwordEncrypted, totpEncrypted, tokenEncrypted, loginChanged,
 			syncLikes, syncCollections, autoSync, existing["id"])
 	} else {
 		_, writeFailure = server.DB.Exec(`INSERT INTO platform_accounts
-			(user_id, platform, token, username, password_encrypted, totp_secret, sync_likes, sync_collections, auto_library_sync, state, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)`,
-			currentUserID, platform, tokenEncrypted, userEncrypted, passwordEncrypted, totpEncrypted, syncLikes, syncCollections, autoSync)
+			(user_id, platform, token, username, password_encrypted, totp_secret, sync_likes, sync_collections, auto_library_sync, library_last_synced_at, state, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', CURRENT_TIMESTAMP)`,
+			currentUserID, platform, tokenEncrypted, userEncrypted, passwordEncrypted, totpEncrypted, syncLikes, syncCollections, autoSync, nullStr(lastSync))
 	}
 	if writeFailure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
@@ -196,7 +214,8 @@ func (server *Server) PlatformAccountsSave(responseWriter http.ResponseWriter, r
 
 	row, ok := server.fetchRow(responseWriter, `
 		SELECT id, platform, token, username, password_encrypted, totp_secret,
-			token_expires_at, updated_at, sync_likes, sync_collections, auto_library_sync
+			token_expires_at, updated_at, sync_likes, sync_collections, auto_library_sync,
+			library_last_synced_at
 		FROM platform_accounts WHERE user_id = ? AND platform = ? AND state = 'active' LIMIT 1`, currentUserID, platform)
 	if !ok {
 		return
@@ -216,8 +235,36 @@ func (server *Server) PlatformAccountsDelete(responseWriter http.ResponseWriter,
 		httpx.Error(responseWriter, http.StatusNotFound, "error.not_found")
 		return
 	}
+	var platform, lastSync string
+	if server.DB.QueryRow("SELECT platform, COALESCE(library_last_synced_at, '') FROM platform_accounts WHERE id = ? AND user_id = ?",
+		accountID, currentUserID).Scan(&platform, &lastSync) == nil && syncCooldownRemaining(lastSync) > 0 {
+		server.forgottenSyncs.Store(syncKey(currentUserID, platform), lastSync)
+	}
 	dbutil.ExecLogged(server.DB, "DELETE FROM platform_accounts WHERE id = ? AND user_id = ?", accountID, currentUserID)
 	httpx.SuccessMessage(responseWriter, nil, "Deleted")
+}
+
+func syncKey(userID int, platform string) string { return strconv.Itoa(userID) + "|" + platform }
+
+// forgottenSync is when the last sync of an account ran that has been deleted
+// since, or "". Entering the account again must not reopen "sync now" early.
+func (server *Server) forgottenSync(userID int, platform string) string {
+	stamp, _ := server.forgottenSyncs.LoadAndDelete(syncKey(userID, platform))
+	return coerce.StringOr(stamp, "")
+}
+
+// credentialChanged reports whether a value sent for an account differs from the
+// stored one. nil was not sent and changes nothing. Older rows hold the username
+// in plaintext.
+func (server *Server) credentialChanged(stored any, sent *string, currentUserID int) bool {
+	if sent == nil {
+		return false
+	}
+	raw := coerce.StringOr(stored, "")
+	if plain, ok := server.Crypto.Decrypt(raw, currentUserID); ok {
+		return plain != *sent
+	}
+	return raw != *sent
 }
 
 // manualSyncCooldown is how long the "sync now" buttons stay closed. Every
@@ -406,7 +453,7 @@ func (server *Server) PlatformAccountsValidate(responseWriter http.ResponseWrite
 // syncs, whose rate-limiting sleeps then stop working and whose burst the
 // platform may well block.
 func (server *Server) triggerLibrarySync(userID int, platform string) {
-	key := strconv.Itoa(userID) + "|" + platform
+	key := syncKey(userID, platform)
 	if _, running := server.syncsInFlight.LoadOrStore(key, struct{}{}); running {
 		return
 	}

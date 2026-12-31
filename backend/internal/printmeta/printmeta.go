@@ -1,5 +1,5 @@
-// Package printmeta extracts the print settings of sliced files - FDM G-code as
-// well as the resin formats - for manual upload, ZIP extraction and sync alike.
+// Package printmeta extracts the print settings of sliced files - FDM G-code, the
+// resin formats and 3MF projects - for manual upload, ZIP extraction and sync alike.
 //
 // Sliced files are large and consist almost entirely of data nobody wants here,
 // so Extract takes an io.ReaderAt plus the size rather than a byte slice: each
@@ -8,7 +8,7 @@
 //
 // The result is a flat map stored as JSON in design_file_entries.gcode_meta.
 // Every resin format sets "kind": "resin" so the frontend can pick its field
-// list; G-code carries no kind.
+// list; G-code and 3MF carry no kind.
 package printmeta
 
 import (
@@ -27,7 +27,7 @@ import (
 const anycubicPrefix = 256 * 1024
 
 func Supported(filename string) bool {
-	if gcode.IsGcode(filename) {
+	if gcode.IsGcode(filename) || isThreeMF(filename) {
 		return true
 	}
 	switch extension(filename) {
@@ -52,6 +52,8 @@ func Extract(filename string, source io.ReaderAt, size int64) map[string]any {
 		return nonEmpty(parseChitubox(source, size))
 	case isSL1(filename):
 		return nonEmpty(parseSL1(source, size))
+	case isThreeMF(filename):
+		return nonEmpty(parseThreeMF(filename, source, size))
 	}
 	return nil
 }

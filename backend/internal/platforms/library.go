@@ -5,11 +5,12 @@ package platforms
 // directly, and members not yet present are noted as
 // pending_collection_assignments. Likes are deliberately not synced.
 //
-// thingiverse, printables, makerworld and thangs go through Tor; cults3d scrapes
+// printables, makerworld and thangs go through Tor where it runs; cults3d scrapes
 // HTML with a cookie session; myminifactory uses its data-library endpoints.
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -316,7 +317,7 @@ func (deps Deps) fetchCollections(platform, token, username string) []libraryCol
 	return nil
 }
 
-// - Thingiverse (REST, Tor) -------------------------
+// - Thingiverse (REST) ------------------------------
 
 func (deps Deps) thingiverseHeaders(token string) map[string]string {
 	return map[string]string{"Authorization": "Bearer " + token, "Accept": "application/json"}
@@ -330,7 +331,7 @@ func (deps Deps) thingiverseFetchCollections(token, username string) []libraryCo
 	}
 	// Not through Tor: api.thingiverse.com blocks some Tor exit IPs with 403.
 	collectionsURL := "https://api.thingiverse.com/users/" + url.PathEscape(username) + "/collections"
-	body, code := directGet(collectionsURL, deps.thingiverseHeaders(token))
+	body, code := directGet(context.Background(), collectionsURL, deps.thingiverseHeaders(token))
 	var collections []map[string]any
 	if json.Unmarshal(body, &collections) != nil {
 		logx.Errorf("[library-sync][thingiverse] collections: failed (HTTP %d)", code)
@@ -346,7 +347,7 @@ func (deps Deps) thingiverseFetchCollections(token, username string) []libraryCo
 		for page := 1; ; page++ {
 			pageURL := fmt.Sprintf("https://api.thingiverse.com/collections/%s/things?page=%d&per_page=30", collectionID, page)
 			time.Sleep(2 * time.Second)
-			thingsBody, _ := directGet(pageURL, deps.thingiverseHeaders(token))
+			thingsBody, _ := directGet(context.Background(), pageURL, deps.thingiverseHeaders(token))
 			var items []map[string]any
 			if json.Unmarshal(thingsBody, &items) != nil || len(items) == 0 {
 				break
@@ -372,7 +373,7 @@ func (deps Deps) printablesHeaders(token string) map[string]string {
 }
 
 func (deps Deps) printablesMyUserID(token string) string {
-	body, _ := deps.torPost("https://api.printables.com/graphql/", `{"query":"{me{id}}"}`, deps.printablesHeaders(token))
+	body, _ := deps.torOrDirectPost(context.Background(), "https://api.printables.com/graphql/", `{"query":"{me{id}}"}`, deps.printablesHeaders(token))
 	var parsed struct {
 		Data struct {
 			Me struct {
@@ -393,7 +394,7 @@ func (deps Deps) printablesFetchCollections(token string) []libraryCollection {
 		"variables": map[string]any{"uid": myUserID},
 	})
 	time.Sleep(1 * time.Second)
-	body, _ := deps.torPost("https://api.printables.com/graphql/", string(query), deps.printablesHeaders(token))
+	body, _ := deps.torOrDirectPost(context.Background(), "https://api.printables.com/graphql/", string(query), deps.printablesHeaders(token))
 	var parsed struct {
 		Data struct {
 			UserCollections []struct {
@@ -423,7 +424,7 @@ func (deps Deps) printablesFetchCollections(token string) []libraryCollection {
 				"variables": variables,
 			})
 			time.Sleep(1 * time.Second)
-			collectionBody, _ := deps.torPost("https://api.printables.com/graphql/", string(collectionQuery), deps.printablesHeaders(token))
+			collectionBody, _ := deps.torOrDirectPost(context.Background(), "https://api.printables.com/graphql/", string(collectionQuery), deps.printablesHeaders(token))
 			items, next := printablesParsePrintList(collectionBody, "moreCollectionModels")
 			if len(items) == 0 {
 				break
@@ -478,7 +479,7 @@ func (deps Deps) makerworldHeaders(token string) map[string]string {
 }
 func (deps Deps) makerworldFetchCollections(token string) []libraryCollection {
 	time.Sleep(1 * time.Second)
-	body, _ := deps.torGet("https://makerworld.com/api/v1/design-service/my/favorites/listlite", deps.makerworldHeaders(token))
+	body, _ := deps.torOrDirectGet(context.Background(), "https://makerworld.com/api/v1/design-service/my/favorites/listlite", deps.makerworldHeaders(token))
 	collections := makerworldHits(body)
 	var output []libraryCollection
 	for _, collection := range collections {
@@ -490,7 +491,7 @@ func (deps Deps) makerworldFetchCollections(token string) []libraryCollection {
 		for offset := 0; ; {
 			pageURL := fmt.Sprintf("https://makerworld.com/api/v1/design-service/favorites/%s/designs?limit=20&offset=%d", collectionID, offset)
 			time.Sleep(1 * time.Second)
-			collectionBody, _ := deps.torGet(pageURL, deps.makerworldHeaders(token))
+			collectionBody, _ := deps.torOrDirectGet(context.Background(), pageURL, deps.makerworldHeaders(token))
 			hits := makerworldHits(collectionBody)
 			if len(hits) == 0 {
 				break
@@ -541,7 +542,7 @@ func (deps Deps) thangsFetchCollections(token, username string) []libraryCollect
 	}
 	collectionsURL := "https://thangs.com/api/users/" + url.PathEscape(username) + "/collections"
 	time.Sleep(1 * time.Second)
-	body, _ := deps.torGet(collectionsURL, deps.thangsHeaders(token))
+	body, _ := deps.torOrDirectGet(context.Background(), collectionsURL, deps.thangsHeaders(token))
 	collections := thangsItems(body)
 	var output []libraryCollection
 	for _, collection := range collections {
@@ -603,7 +604,7 @@ func (deps Deps) myMiniFactoryFetchCollections(apiKey, username string) []librar
 	}
 	listURL := fmt.Sprintf("https://www.myminifactory.com/api/v2/users/%s/collections?key=%s",
 		url.PathEscape(username), url.QueryEscape(apiKey))
-	body, status := directGet(listURL, myMiniFactoryAPIHeaders)
+	body, status := directGet(context.Background(), listURL, myMiniFactoryAPIHeaders)
 	if status != 200 {
 		return nil
 	}
@@ -633,7 +634,7 @@ func (deps Deps) myMiniFactoryCollectionObjectURLs(collectionID, apiKey string) 
 	for page := 1; page <= 100; page++ {
 		pageURL := fmt.Sprintf("https://www.myminifactory.com/api/v2/collections/%s/objects?key=%s&page=%d&per_page=100",
 			collectionID, url.QueryEscape(apiKey), page)
-		body, status := directGet(pageURL, myMiniFactoryAPIHeaders)
+		body, status := directGet(context.Background(), pageURL, myMiniFactoryAPIHeaders)
 		if status != 200 {
 			break
 		}

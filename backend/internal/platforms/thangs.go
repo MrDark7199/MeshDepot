@@ -5,11 +5,11 @@ package platforms
 // thangs.com/api requests.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"html"
 	"meshdepot/internal/coerce"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -31,7 +31,7 @@ var (
 
 type Thangs struct{ Deps }
 
-func (thangs Thangs) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
+func (thangs Thangs) Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
 	// The numeric id is only for credentials; every path comes from owner.Layout.
 	userID := owner.ID
 	if progress == nil {
@@ -52,14 +52,14 @@ func (thangs Thangs) Download(sourceURL string, owner Owner, progress func(step,
 	}
 
 	progress("fetching_metadata", "", 0, 0)
-	apiRaw, _ := directGet("https://thangs.com/api/files/"+modelID, authHeaders)
+	apiRaw, _ := directGet(ctx, "https://thangs.com/api/files/"+modelID, authHeaders)
 	var apiData struct {
 		Results []map[string]any `json:"results"`
 		Files   []map[string]any `json:"files"`
 	}
 	_ = json.Unmarshal(apiRaw, &apiData)
 
-	htmlBody, _ := directGet(sourceURL, authHeaders)
+	htmlBody, _ := directGet(ctx, sourceURL, authHeaders)
 	name := "Thangs #" + modelID
 	if titleMatch := titlePattern.FindStringSubmatch(string(htmlBody)); titleMatch != nil {
 		name = html.UnescapeString(strings.TrimSpace(titleSuffixPattern.ReplaceAllString(titleMatch[1], "")))
@@ -76,12 +76,13 @@ func (thangs Thangs) Download(sourceURL string, owner Owner, progress func(step,
 			"(model may be private, deleted, or login required).", modelID)
 	}
 
-	tempDir, failure := makeTempDir(owner.Layout)
+	tempDir, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return Result{}, failure
 	}
 
 	var files []DownloadedFile
+	var missing []string
 	total := len(fileEntries)
 	progress("downloading_files", "", 0, total)
 	for index, fileEntry := range fileEntries {
@@ -98,11 +99,13 @@ func (thangs Thangs) Download(sourceURL string, owner Owner, progress func(step,
 			fileName = fmt.Sprintf("file_%d.stl", len(files))
 		}
 		if downloadURL == "" {
+			missing = append(missing, fileName)
 			continue
 		}
 
-		tempPath := filepath.Join(tempDir, sanitizeFileName(fileName))
-		if !downloadFileTo(downloadClient(), downloadURL, tempPath, authHeaders) {
+		tempPath := freeTempPath(tempDir, fileName)
+		if !downloadFileTo(ctx, downloadClient(), downloadURL, tempPath, authHeaders) {
+			missing = append(missing, fileName)
 			continue
 		}
 		files = append(files, DownloadedFile{TempPath: tempPath, Name: fileName})
@@ -121,6 +124,7 @@ func (thangs Thangs) Download(sourceURL string, owner Owner, progress func(step,
 		Name:     name,
 		SourceID: modelID,
 		Files:    files,
+		Missing:  missing,
 	}, nil
 }
 

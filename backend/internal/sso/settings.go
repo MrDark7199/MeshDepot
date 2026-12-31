@@ -12,6 +12,7 @@ import (
 
 	"meshdepot/internal/config"
 	"meshdepot/internal/crypto"
+	"meshdepot/internal/db"
 )
 
 const (
@@ -208,7 +209,8 @@ func (service *Service) HasPasswordAdmin() bool {
 func OtherPasswordAdmins(database rowQuerier, exceptUserID int) int {
 	var count int
 	_ = database.QueryRow(
-		"SELECT COUNT(*) FROM users WHERE admin = 1 AND state = 'active' AND hash != '' AND id != ?",
+		"SELECT COUNT(*) FROM users WHERE admin = 1 AND state = 'active' AND hash NOT IN ('', ?) AND id != ?",
+		db.UnclaimedHash,
 		exceptUserID).Scan(&count)
 	return count
 }

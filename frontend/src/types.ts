@@ -15,6 +15,8 @@ export interface User {
   name: string
   admin: boolean
   must_change_password: boolean
+  /** The server demands a second factor and this account has none yet. */
+  second_factor_setup_required?: boolean
   language?: string
   avatar_url?: string | null
   /** The account's own stylesheet, applied to the document on login and reload. */
@@ -50,7 +52,7 @@ export interface DesignFileEntry {
   relative_path?: string
   /** Content hash, the same figure the sync compares versions by. */
   file_hash?: string
-  /** Print parameters extracted from a G-code file (only set for G-code). */
+  /** Print parameters read from a sliced file or a 3MF project. */
   gcode_meta?: GcodeMeta
 }
 
@@ -66,7 +68,9 @@ export interface GcodeMeta {
   layer_height?: number
   print_time?: string
   slicer?: string
-  // - FDM (G-code) -
+  // - FDM (G-code, 3MF) -
+  /** Plates of a 3MF project, only when there are several. */
+  plates?: number
   first_layer_height?: number
   nozzle_temp?: number
   bed_temp?: number
@@ -140,6 +144,48 @@ export interface SsoInfo {
   name: string
   /** false when only administrators may still use a password. */
   password_login: boolean
+  /** Whether signing in with nothing but a passkey is offered. */
+  passkeys: boolean
+  /** The administrator of this fresh installation has no name and password yet. */
+  setup?: boolean
+}
+
+export type SecondFactorMethod = 'passkey' | 'totp'
+
+/** A sign-in that lacks only its second factor. */
+export interface SecondStep {
+  pending_token: string
+  methods: SecondFactorMethod[]
+  remember?: boolean
+}
+
+/** What the administrator allows and demands. */
+export interface SignInSecurity {
+  totp: boolean
+  passkeys: boolean
+  required: boolean
+}
+
+export interface Passkey {
+  id: number
+  name: string
+  /** The host name it was made for, the only one it works at. */
+  address: string
+  created_at: string
+  last_used_at: string | null
+}
+
+/** The own account's second factors. */
+export interface OwnSecurity {
+  allowed: SignInSecurity
+  totp_enabled: boolean
+  passkeys: Passkey[]
+  /** How many are left. */
+  recovery_codes: number
+  after_sso: boolean
+  has_password: boolean
+  /** Whether adding a factor asks for the password. */
+  confirm_adding: boolean
 }
 
 /** The own account's connection to the single sign-on provider. */
@@ -207,6 +253,8 @@ export interface Design {
   description_de?: string | null
   source_url?: string
   source_platform?: SourcePlatform
+  /** JSON list of files the platform did not hand out, empty for none. */
+  missing_files?: string
   /** i18n key for why an update check cannot run; empty when it can. */
   sync_blocked_reason?: string
   source_id?: string
@@ -291,6 +339,25 @@ export interface PlatformAccount {
   token?: string | null
   created_at?: string
   updated_at?: string
+}
+
+/** Payload of POST /imports/share/preview - the design behind a share link. */
+export interface SharedPreview {
+  /** The link as the queue will name it. */
+  url: string
+  host: string
+  name: string
+  author: string
+  source_platform: string
+  version: string
+  file_count: number
+  size_bytes: number
+  image_count: number
+  has_description: boolean
+  has_license: boolean
+  /** A data: address, or empty. */
+  cover: string
+  existing: { id: DesignID; name: string } | null
 }
 
 /** Payload of GET /designs/check-url - whether the URL is already in the library. */

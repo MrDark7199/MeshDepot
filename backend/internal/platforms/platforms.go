@@ -4,6 +4,7 @@
 package platforms
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -163,6 +164,13 @@ func NeedsCredentials(name string) bool {
 	return ok && platform.NeedsCredentials
 }
 
+// FetchesToken reports whether the token of this platform comes from logging in,
+// as opposed to being entered by hand.
+func FetchesToken(name string) bool {
+	platform, ok := ByName(name)
+	return ok && platform.autoLogin != nil
+}
+
 // DetectPlatform matches the parsed hostname exactly, never as a substring: a
 // substring check treats http://attacker.example/?x=cults3d.com as cults3d and
 // hands the raw URL to the downloader, which dereferences it server-side - for
@@ -203,9 +211,22 @@ type Result struct {
 	Description string
 	Author      string
 	SourceID    string
-	CoverPath   string
-	Files       []DownloadedFile
-	Missing     []string // files the platform lists that could not be loaded this time
+	// Category, License, PrintTimeMinutes and Version are known only for a design
+	// from another MeshDepot. Without a Version the design starts at 1.0.
+	Category         string
+	License          string
+	PrintTimeMinutes int
+	Version          string
+	CoverPath        string
+	Files            []DownloadedFile
+	Documents        []Document // listed only; see FetchDocuments
+	Missing          []string   // files the platform lists that could not be loaded this time
+	// MissingArchive: one of them was an archive whose content is stored file by
+	// file, so nothing tells which stored files it stands for.
+	MissingArchive bool
+	// Interrupted is why the platform stopped answering before every file was
+	// loaded, "" when it did not.
+	Interrupted string
 	Tags        []string
 	AllImages   []string // image paths staged in the user's temp directory; SaveDownload/AddImages move them into the design
 }
@@ -223,7 +244,7 @@ type Owner struct {
 // Downloader downloads a design. progress feeds the SSE display (step label,
 // current/total).
 type Downloader interface {
-	Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error)
+	Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error)
 }
 
 type Registry map[string]Downloader

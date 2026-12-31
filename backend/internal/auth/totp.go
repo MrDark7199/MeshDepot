@@ -13,10 +13,10 @@ import (
 // base32Alphabet is the RFC 4648 alphabet (without padding), as in the PHP auth.
 const base32Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
 
-// generateTotpSecret creates a random 20-character base32 secret (equivalent to
-// Auth::generateTotpSecret).
+// generateTotpSecret creates a random 32-character base32 secret: 160 bits, what
+// RFC 4226 recommends and every authenticator app reads without padding.
 func generateTotpSecret() string {
-	randomBytes := make([]byte, 20)
+	randomBytes := make([]byte, 32)
 	_, _ = rand.Read(randomBytes)
 	var builder strings.Builder
 	for _, randomByte := range randomBytes {
@@ -68,11 +68,7 @@ func (service *Auth) verifyTotp(secret, code string, userID int) bool {
 	for _, offset := range []int{-1, 0, 1} {
 		if totpCode(secret, offset) == code {
 			usedKey := fmt.Sprintf("totp_used:%d:%s", userID, code)
-			if _, used := service.used.Get(usedKey); used {
-				return false
-			}
-			service.used.Set(usedKey, "1", 90*time.Second)
-			return true
+			return service.used.Add(usedKey, "1", 90*time.Second)
 		}
 	}
 	return false

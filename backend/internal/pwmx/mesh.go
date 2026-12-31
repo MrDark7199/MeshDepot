@@ -3,6 +3,7 @@ package pwmx
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"io"
 	"math"
 	"strconv"
@@ -55,16 +56,90 @@ func (grid *grid3d) set(x, y, z int) {
 }
 func (grid *grid3d) setIndex(index int) { grid.bits[index>>6] |= uint64(1) << (uint(index) & 63) }
 
+// What a file may ask for. The numbers in its header are the file's own claim,
+// so nothing is allocated from them unchecked.
+const (
+	// maxResolution is well above any screen: a 16K one has 15120 pixels.
+	maxResolution = 32768
+	// maxVoxels is 64 MiB of grid. A full-height 4K print needs a sixth of it.
+	maxVoxels = 512 << 20
+	// maxCells is one layer of it, counted in memory while the layer is read.
+	maxCells = 16 << 20
+	// maxTriangles is 250 MB of STL, more than a browser draws smoothly.
+	maxTriangles = 5_000_000
+)
+
+var (
+	errResolution   = errors.New("pwmx: resolution out of range")
+	errOverlapping  = errors.New("pwmx: layers overlap")
+	errTooDetailed  = errors.New("pwmx: too many triangles")
+	errOutOfOptions = errors.New("pwmx: too large even at the coarsest resolution")
+)
+
+// fitted coarsens the sampling until the grid stays within these limits: a very
+// large print is shown with less detail rather than not at all.
+func (file *File) fitted(options MeshOptions) (MeshOptions, error) {
+	resolutionX, resolutionY := int64(file.Header.ResolutionX), int64(file.Header.ResolutionY)
+	if resolutionX > maxResolution || resolutionY > maxResolution {
+		return options, errResolution
+	}
+	// Layers have their own data. A few sharing one would do; thousands pointing at
+	// the same megabytes only make a small file expensive to read.
+	var layerBytes int64
+	for _, layer := range file.Layers {
+		layerBytes += int64(layer.DataLength)
+	}
+	if layerBytes > 4*int64(len(file.raw)) {
+		return options, errOverlapping
+	}
+	options.XYStep, options.ZStep = max(options.XYStep, 1), max(options.ZStep, 1)
+	for {
+		stepXY, stepZ := int64(options.XYStep), int64(options.ZStep)
+		layers := (int64(len(file.Layers)) + stepZ - 1) / stepZ
+		cells := (resolutionX / stepXY) * (resolutionY / stepXY)
+		if cells <= maxCells && cells*layers <= maxVoxels {
+			return options, nil
+		}
+		options = options.coarser()
+	}
+}
+
+func (options MeshOptions) coarser() MeshOptions {
+	options.XYStep *= 2
+	options.ZStep *= 2
+	return options
+}
+
+// reconstruct meshes the file, once more with less detail each time the result
+// would be too large to hold.
+func (file *File) reconstruct(options MeshOptions, mesh func(MeshOptions) ([]byte, MeshStats, error)) ([]byte, MeshStats, error) {
+	for attempt := 0; attempt < 5; attempt++ {
+		var failure error
+		if options, failure = file.fitted(options); failure != nil {
+			return nil, MeshStats{}, failure
+		}
+		stl, stats, failure := mesh(options)
+		if !errors.Is(failure, errTooDetailed) {
+			return stl, stats, failure
+		}
+		options = options.coarser()
+	}
+	return nil, MeshStats{}, errOutOfOptions
+}
+
+// newSTL starts a binary STL, header and all; finishSTL writes the count into it.
+func newSTL() *bytes.Buffer { return bytes.NewBuffer(make([]byte, 84)) }
+
+func finishSTL(output *bytes.Buffer, triangleCount int) []byte {
+	stl := output.Bytes()
+	binary.LittleEndian.PutUint32(stl[80:], uint32(triangleCount))
+	return stl
+}
+
 // buildGrid walks the runs directly rather than expanding each layer into a
 // 9.2M-pixel array, marking the downsample cells they cover.
 func (file *File) buildGrid(options MeshOptions) (*grid3d, error) {
 	resolutionX, resolutionY := int(file.Header.ResolutionX), int(file.Header.ResolutionY)
-	if options.XYStep < 1 {
-		options.XYStep = 1
-	}
-	if options.ZStep < 1 {
-		options.ZStep = 1
-	}
 	step := options.XYStep
 	nx, ny := resolutionX/step, resolutionY/step
 	nz := (len(file.Layers) + options.ZStep - 1) / options.ZStep
@@ -159,6 +234,10 @@ func countRun(counts []int32, position, run, resolutionX, step, nx, maxX, maxY i
 // ReconstructSTL returns a binary STL of the layer stack. Greedy meshing merges
 // coplanar boundary faces into large rectangles. Output is Z-up.
 func (file *File) ReconstructSTL(options MeshOptions) ([]byte, MeshStats, error) {
+	return file.reconstruct(options, file.greedySTL)
+}
+
+func (file *File) greedySTL(options MeshOptions) ([]byte, MeshStats, error) {
 	grid, failure := file.buildGrid(options)
 	if failure != nil {
 		return nil, MeshStats{}, failure
@@ -169,27 +248,30 @@ func (file *File) ReconstructSTL(options MeshOptions) ([]byte, MeshStats, error)
 		float32(options.ZStep) * file.Header.LayerHeight,
 	}
 
-	var body bytes.Buffer
+	body := newSTL()
 	triangleCount := 0
 	emitQuad := func(origin, edge1, edge2, normal [3]float32) {
+		if triangleCount >= maxTriangles {
+			triangleCount++
+			return
+		}
 		cornerA := origin
 		cornerB := add(origin, edge1)
 		cornerC := add(add(origin, edge1), edge2)
 		cornerD := add(origin, edge2)
-		writeTri(&body, normal, cornerA, cornerB, cornerC)
-		writeTri(&body, normal, cornerA, cornerC, cornerD)
+		writeTri(body, normal, cornerA, cornerB, cornerC)
+		writeTri(body, normal, cornerA, cornerC, cornerD)
 		triangleCount += 2
 	}
 	occupied := greedyMesh(grid, cellSize, emitQuad)
 
-	var output bytes.Buffer
-	output.Write(make([]byte, 80))
-	_ = binary.Write(&output, binary.LittleEndian, uint32(triangleCount))
-	output.Write(body.Bytes())
+	if triangleCount > maxTriangles {
+		return nil, MeshStats{}, errTooDetailed
+	}
 
 	stats := MeshStats{NX: grid.nx, NY: grid.ny, NZ: grid.nz, Occupied: occupied, Triangles: triangleCount,
 		SizeMM: [3]float32{float32(grid.nx) * cellSize[0], float32(grid.ny) * cellSize[1], float32(grid.nz) * cellSize[2]}}
-	return output.Bytes(), stats, nil
+	return finishSTL(body, triangleCount), stats, nil
 }
 
 // greedyMesh extracts the surface of the occupancy grid, calling emit per quad,

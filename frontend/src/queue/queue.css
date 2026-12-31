@@ -6,7 +6,7 @@
 
 /* - Adding - */
 .md-q-add { display: grid; grid-template-columns: minmax(0, 1fr) 296px; gap: 16px; }
-.md-q-links { min-width: 0; display: grid; align-content: start; gap: 12px; }
+.md-q-links { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 12px; }
 .md-q-field { position: relative; align-self: start; }
 .md-q-field > .md-icon { position: absolute; left: 14px; top: 50%; translate: 0 -50%; color: var(--muted); pointer-events: none; }
 .md-q-field > .md-input { display: block; min-height: 104px; }
@@ -37,6 +37,18 @@
 .md-q-files > li { display: flex; align-items: center; gap: 10px; min-height: 40px; border-bottom: 1px solid var(--border); }
 .md-q-files > li > .md-ellipsis { flex: 1; }
 .md-q-files .md-icon { color: var(--muted); }
+
+/* - A design from another MeshDepot - */
+.md-q-shared { display: flex; align-items: center; gap: 16px; padding: 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg2); }
+.md-q-shared.file { padding: 0; border: 0; background: none; }
+.md-q-shared > :is(img, .md-q-shared-none) { flex: none; width: 112px; height: 84px; object-fit: cover; border-radius: var(--r-sm); }
+.md-q-shared-none { display: grid; place-items: center; background: var(--bg4); color: var(--muted); }
+.md-q-shared > div { min-width: 0; }
+.md-q-shared b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.md-q-shared p { color: var(--text2); overflow-wrap: anywhere; }
+.md-q-shared p.md-muted { color: var(--muted); font-size: 13px; }
+.md-q-known > .md-icon { flex: none; color: var(--warn); }
+.md-q-known > span { min-width: 0; overflow-wrap: anywhere; }
 
 /* - The queue - */
 .md-q-list { min-width: 0; margin-top: 40px; }
@@ -148,6 +160,8 @@ button.md-q-title { cursor: pointer; }
 [data-layout='ink'] .md-q-drop > b { display: block; font: 400 22px/28px var(--font-head); text-transform: uppercase; letter-spacing: .5px; }
 [data-layout='ink'] .md-q-drop > button { margin-top: 8px; }
 [data-layout='ink'] .md-q-manual { border: 0; border-top: 3px solid var(--strong); padding: 24px; }
+[data-layout='ink'] .md-q-shared:not(.file) { border: 2px solid var(--strong); }
+[data-layout='ink'] .md-q-shared > :is(img, .md-q-shared-none) { border: 1px solid var(--strong); border-radius: 0; }
 [data-layout='ink'] .md-q-item { grid-template-columns: 64px minmax(0, 1fr) auto; padding: 12px 24px; min-height: 68px; }
 [data-layout='ink'] .md-q-items { border: 3px solid var(--strong); background: var(--bg2); }
 [data-layout='ink'] .md-q-items > :first-child { border-top: 0; }
@@ -176,6 +190,8 @@ button.md-q-title { cursor: pointer; }
   .md-q-manual { padding: 16px; }
   .md-q-manual .md-btn { height: 44px; }
   .md-q-files .md-btn.icon { width: 44px; }
+  .md-q-shared { align-items: flex-start; gap: 12px; }
+  .md-q-shared > :is(img, .md-q-shared-none) { width: 80px; height: 60px; }
   .md-q-problems > li { flex-wrap: wrap; }
   .md-q-problems > li > div { flex: 1 0 calc(100% - 30px); }
   .md-q-problems .md-btn { height: 40px; margin-left: 30px; }

@@ -5,12 +5,14 @@ package platforms
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha1"
 	"database/sql"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,6 +23,7 @@ import (
 	"strings"
 	"time"
 
+	"meshdepot/internal/activity"
 	"meshdepot/internal/browser"
 	"meshdepot/internal/config"
 	"meshdepot/internal/crypto"
@@ -50,7 +53,7 @@ const (
 type Deps struct {
 	DB      *sql.DB
 	Crypto  *crypto.Crypto
-	Tor     *tor.Supervisor
+	Tor     *tor.Supervisor // nil when Tor is switched off
 	Browser *browser.Runner
 	Cfg     config.Config
 }
@@ -58,12 +61,12 @@ type Deps struct {
 // newOutboundRequest builds a request with our User-Agent and the caller's
 // headers. The URL is used as given: percent-escaping the path breaks presigned
 // CDN URLs whose signature covers it.
-func newOutboundRequest(method, rawURL, body string, headers map[string]string) (*http.Request, error) {
+func newOutboundRequest(ctx context.Context, method, rawURL, body string, headers map[string]string) (*http.Request, error) {
 	var payload io.Reader
 	if body != "" {
 		payload = strings.NewReader(body)
 	}
-	request, failure := http.NewRequest(method, rawURL, payload)
+	request, failure := http.NewRequestWithContext(ctx, method, rawURL, payload)
 	if failure != nil {
 		return nil, failure
 	}
@@ -77,8 +80,8 @@ func newOutboundRequest(method, rawURL, body string, headers map[string]string) 
 // fetch performs one outbound request and reads the body, capped at
 // maxResponseBytes. The single place the outbound policy lives; the four
 // wrappers below differ only in client and method. (nil, 0) on a transport error.
-func fetch(client *http.Client, method, rawURL, body string, headers map[string]string) ([]byte, int) {
-	request, failure := newOutboundRequest(method, sanitizeURL(rawURL), body, headers)
+func fetch(ctx context.Context, client *http.Client, method, rawURL, body string, headers map[string]string) ([]byte, int) {
+	request, failure := newOutboundRequest(ctx, method, sanitizeURL(rawURL), body, headers)
 	if failure != nil {
 		return nil, 0
 	}
@@ -89,7 +92,8 @@ func fetch(client *http.Client, method, rawURL, body string, headers map[string]
 	}
 	defer response.Body.Close()
 	recordRequest(rawURL, requestKindAPI, response.StatusCode)
-	output, _ := io.ReadAll(io.LimitReader(response.Body, maxResponseBytes))
+	activity.Touch(ctx)
+	output, _ := io.ReadAll(io.LimitReader(activity.Reader(ctx, response.Body), maxResponseBytes))
 	return output, response.StatusCode
 }
 
@@ -97,22 +101,22 @@ func apiClient() *http.Client {
 	return &http.Client{Timeout: apiTimeoutSecond * time.Second}
 }
 
-func directGet(rawURL string, headers map[string]string) ([]byte, int) {
-	return fetch(&http.Client{Timeout: defaultTimeoutSecond * time.Second}, http.MethodGet, rawURL, "", headers)
+func directGet(ctx context.Context, rawURL string, headers map[string]string) ([]byte, int) {
+	return fetch(ctx, &http.Client{Timeout: defaultTimeoutSecond * time.Second}, http.MethodGet, rawURL, "", headers)
 }
 
 // directGetWith is directGet through a caller-supplied client, so an address
 // that came from a client can be fetched through the guarded one.
-func directGetWith(client *http.Client, rawURL string, headers map[string]string) ([]byte, int) {
-	return fetch(client, http.MethodGet, rawURL, "", headers)
+func directGetWith(ctx context.Context, client *http.Client, rawURL string, headers map[string]string) ([]byte, int) {
+	return fetch(ctx, client, http.MethodGet, rawURL, "", headers)
 }
 
-func directPost(rawURL, body string, headers map[string]string) ([]byte, int) {
-	return fetch(apiClient(), http.MethodPost, rawURL, body, headers)
+func directPost(ctx context.Context, rawURL, body string, headers map[string]string) ([]byte, int) {
+	return fetch(ctx, apiClient(), http.MethodPost, rawURL, body, headers)
 }
 
 // torGet rotates the circuit beforehand.
-func (deps Deps) torGet(rawURL string, headers map[string]string) ([]byte, int) {
+func (deps Deps) torGet(ctx context.Context, rawURL string, headers map[string]string) ([]byte, int) {
 	if deps.Tor == nil {
 		return nil, 0
 	}
@@ -123,11 +127,11 @@ func (deps Deps) torGet(rawURL string, headers map[string]string) ([]byte, int) 
 	if failure != nil {
 		return nil, 0
 	}
-	return fetch(client, http.MethodGet, rawURL, "", headers)
+	return fetch(ctx, client, http.MethodGet, rawURL, "", headers)
 }
 
 // torPost does not rotate the circuit: a POST usually continues a session.
-func (deps Deps) torPost(rawURL, body string, headers map[string]string) ([]byte, int) {
+func (deps Deps) torPost(ctx context.Context, rawURL, body string, headers map[string]string) ([]byte, int) {
 	if deps.Tor == nil {
 		return nil, 0
 	}
@@ -135,23 +139,23 @@ func (deps Deps) torPost(rawURL, body string, headers map[string]string) ([]byte
 	if failure != nil {
 		return nil, 0
 	}
-	return fetch(client, http.MethodPost, rawURL, body, headers)
+	return fetch(ctx, client, http.MethodPost, rawURL, body, headers)
 }
 
 // storeImage downloads one image into the user's staging directory and returns
 // the absolute path, or "" when the URL yields nothing usable: too small,
 // unreachable, or not one of the allowed raster formats. suffix only keeps names
 // apart within the same nanosecond.
-func storeImage(user storage.UserLayout, imageURL string, suffix int) string {
-	return storeImageWith(user, imageURL, suffix, false)
+func storeImage(ctx context.Context, user storage.UserLayout, imageURL string, suffix int) string {
+	return storeImageWith(ctx, user, imageURL, suffix, false)
 }
 
 // storeImageGuarded is storeImage for an address a client supplied.
-func storeImageGuarded(user storage.UserLayout, imageURL string, suffix int) string {
-	return storeImageWith(user, imageURL, suffix, true)
+func storeImageGuarded(ctx context.Context, user storage.UserLayout, imageURL string, suffix int) string {
+	return storeImageWith(ctx, user, imageURL, suffix, true)
 }
 
-func storeImageWith(user storage.UserLayout, imageURL string, suffix int, guarded bool) string {
+func storeImageWith(ctx context.Context, user storage.UserLayout, imageURL string, suffix int, guarded bool) string {
 	if imageURL == "" {
 		return ""
 	}
@@ -163,9 +167,9 @@ func storeImageWith(user storage.UserLayout, imageURL string, suffix int, guarde
 	}
 	var body []byte
 	if guarded {
-		body, _ = directGetWith(guardedDownloadClient(), imageURL, nil)
+		body, _ = directGetWith(ctx, guardedDownloadClient(), imageURL, nil)
 	} else {
-		body, _ = directGet(imageURL, nil)
+		body, _ = directGet(ctx, imageURL, nil)
 	}
 	if len(body) <= minImageFileBytes {
 		return ""
@@ -179,22 +183,24 @@ func storeImageWith(user storage.UserLayout, imageURL string, suffix int, guarde
 	if failure := storage.WriteFile(staged, body); failure != nil {
 		return ""
 	}
+	// Moved into the design by the time the job ends, or never.
+	context.AfterFunc(ctx, func() { _ = os.Remove(staged) })
 	return staged
 }
 
 // downloadAllImages stores the usable ones. progress reports the
 // "downloading_images" phase per image, which would otherwise be a single moment
 // invisible to the polling.
-func downloadAllImages(user storage.UserLayout, imageURLs []string, progress func(step, label string, current, total int)) []string {
-	return downloadAllImagesWith(user, imageURLs, progress, false)
+func downloadAllImages(ctx context.Context, user storage.UserLayout, imageURLs []string, progress func(step, label string, current, total int)) []string {
+	return downloadAllImagesWith(ctx, user, imageURLs, progress, false)
 }
 
 // downloadAllImagesGuarded is the same for addresses a client supplied.
-func downloadAllImagesGuarded(user storage.UserLayout, imageURLs []string) []string {
-	return downloadAllImagesWith(user, imageURLs, nil, true)
+func downloadAllImagesGuarded(ctx context.Context, user storage.UserLayout, imageURLs []string) []string {
+	return downloadAllImagesWith(ctx, user, imageURLs, nil, true)
 }
 
-func downloadAllImagesWith(user storage.UserLayout, imageURLs []string,
+func downloadAllImagesWith(ctx context.Context, user storage.UserLayout, imageURLs []string,
 	progress func(step, label string, current, total int), guarded bool) []string {
 
 	var saved []string
@@ -204,9 +210,9 @@ func downloadAllImagesWith(user storage.UserLayout, imageURLs []string,
 		}
 		storedPath := ""
 		if guarded {
-			storedPath = storeImageGuarded(user, imageURL, len(saved))
+			storedPath = storeImageGuarded(ctx, user, imageURL, len(saved))
 		} else {
-			storedPath = storeImage(user, imageURL, len(saved))
+			storedPath = storeImage(ctx, user, imageURL, len(saved))
 		}
 		if storedPath != "" {
 			saved = append(saved, storedPath)
@@ -222,8 +228,10 @@ func downloadAllImagesWith(user storage.UserLayout, imageURLs []string,
 // container limit and several jobs in flight. It only existed for the soft-block
 // check - several platforms answer a blocked download with an error page and
 // status 200 - and sniffing the first sniffBytes answers that just as well.
-func downloadFileTo(client *http.Client, rawURL, destPath string, headers map[string]string) bool {
-	request, failure := newOutboundRequest(http.MethodGet, sanitizeURL(rawURL), "", headers)
+func downloadFileTo(ctx context.Context, client *http.Client, rawURL, destPath string, headers map[string]string) bool {
+	ctx, stop := activity.Watch(ctx, transferIdle, errTransferIdle)
+	defer stop()
+	request, failure := newOutboundRequest(ctx, http.MethodGet, sanitizeURL(rawURL), "", headers)
 	if failure != nil {
 		return false
 	}
@@ -236,7 +244,8 @@ func downloadFileTo(client *http.Client, rawURL, destPath string, headers map[st
 		return false
 	}
 	head := make([]byte, sniffBytes)
-	headLength, _ := io.ReadFull(response.Body, head)
+	received := activity.Reader(ctx, response.Body)
+	headLength, _ := io.ReadFull(received, head)
 	head = head[:headLength]
 	if !isFileBody(head) {
 		return false
@@ -246,7 +255,7 @@ func downloadFileTo(client *http.Client, rawURL, destPath string, headers map[st
 		return false
 	}
 	written, copyFailure := io.Copy(output, io.LimitReader(
-		io.MultiReader(bytes.NewReader(head), response.Body), maxDownloadBytes))
+		io.MultiReader(bytes.NewReader(head), received), maxDownloadBytes))
 	closeFailure := output.Close()
 	if copyFailure != nil || closeFailure != nil || written < minSmallFileBytes {
 		_ = os.Remove(destPath)
@@ -255,43 +264,84 @@ func downloadFileTo(client *http.Client, rawURL, destPath string, headers map[st
 	return true
 }
 
+// torOrDirectGet asks through Tor, and directly when Tor is switched off or does
+// not get through.
+func (deps Deps) torOrDirectGet(ctx context.Context, rawURL string, headers map[string]string) ([]byte, int) {
+	if body, status := deps.torGet(ctx, rawURL, headers); status != 0 {
+		return body, status
+	}
+	return directGet(ctx, rawURL, headers)
+}
+
+// torOrDirectPost is the same for a POST.
+func (deps Deps) torOrDirectPost(ctx context.Context, rawURL, body string, headers map[string]string) ([]byte, int) {
+	if answer, status := deps.torPost(ctx, rawURL, body, headers); status != 0 {
+		return answer, status
+	}
+	return directPost(ctx, rawURL, body, headers)
+}
+
+// torOrDirectDownloadFileTo tries three Tor circuits and then the direct way,
+// which is the only one when Tor is switched off.
+func (deps Deps) torOrDirectDownloadFileTo(ctx context.Context, rawURL, destPath string, headers map[string]string) bool {
+	for attempt := 1; attempt <= 3 && deps.Tor != nil; attempt++ {
+		if deps.torDownloadFileTo(ctx, rawURL, destPath, headers) {
+			return true
+		}
+	}
+	return downloadFileTo(ctx, downloadClient(), rawURL, destPath, headers)
+}
+
 // torDownloadFileTo is downloadFileTo through a fresh Tor circuit.
-func (deps Deps) torDownloadFileTo(rawURL, destPath string, headers map[string]string) bool {
-	if deps.Tor == nil {
+func (deps Deps) torDownloadFileTo(ctx context.Context, rawURL, destPath string, headers map[string]string) bool {
+	if deps.Tor == nil || ctx.Err() != nil {
 		return false
 	}
 	if failure := deps.Tor.NewCircuit(); failure != nil {
 		logx.Warnf("[tor] new circuit failed, the old one stays: %v", failure)
 	}
-	client, failure := deps.Tor.HTTPClient(downloadTimeout)
+	client, failure := deps.Tor.HTTPClient(0)
 	if failure != nil {
 		return false
 	}
-	return downloadFileTo(client, rawURL, destPath, headers)
+	return downloadFileTo(ctx, client, rawURL, destPath, headers)
 }
 
-// downloadClient covers the whole transfer, so its timeout is far longer.
+// downloadClient has no time limit of its own: how long a file takes says
+// nothing, only how long nothing of it arrived - see transferIdle.
 func downloadClient() *http.Client {
-	return &http.Client{Timeout: downloadTimeout}
+	return &http.Client{}
 }
 
-const downloadTimeout = 600 * time.Second
+const (
+	// transferIdle is how long a file transfer may stand still.
+	transferIdle = 2 * time.Minute
+	// downloadTimeout limits a whole transfer from an address this server did not
+	// choose, where a trickle may be on purpose.
+	downloadTimeout = 600 * time.Second
+)
 
-// thingiverseAPI returns the decoded JSON, or nil on error or invalid JSON.
-func thingiverseAPI(rawURL, token string) any {
+var errTransferIdle = errors.New("the transfer stood still")
+
+// A variable so tests can point it at a stand-in server.
+var thingiverseHost = "https://api.thingiverse.com"
+
+// thingiverseAPI returns the decoded JSON, or nil on error or invalid JSON, and
+// the status: 0 when there was no answer.
+func thingiverseAPI(ctx context.Context, path, token string) (any, int) {
 	headers := map[string]string{}
 	if token != "" {
 		headers["Authorization"] = "Bearer " + token
 	}
-	body, _ := directGet(rawURL, headers)
+	body, status := directGet(ctx, thingiverseHost+path, headers)
 	if body == nil {
-		return nil
+		return nil, status
 	}
 	var decoded any
 	if json.Unmarshal(body, &decoded) != nil {
-		return nil
+		return nil, status
 	}
-	return decoded
+	return decoded, status
 }
 
 func sanitizeURL(raw string) string {
@@ -310,20 +360,23 @@ func sanitizeURL(raw string) string {
 	return output
 }
 
-func makeTempDir(user storage.UserLayout) (string, error) {
+func makeTempDir(ctx context.Context, user storage.UserLayout) (string, error) {
 	directory := filepath.Join(user.Temp(),
 		fmt.Sprintf("dl_%d_%d", time.Now().UnixNano(), os.Getpid()))
 	if failure := storage.MkdirAll(directory); failure != nil {
 		return "", failure
 	}
+	// What is kept has been moved out by the time the job ends. Whatever is left is
+	// from one that failed or was cancelled.
+	context.AfterFunc(ctx, func() { _ = os.RemoveAll(directory) })
 	return directory, nil
 }
 
 var coverFilenamePattern = regexp.MustCompile(`[^\w.\-]`)
 
 // downloadCover returns the absolute path of the staged title image.
-func downloadCover(user storage.UserLayout, imageURL string) string {
-	return storeImage(user, imageURL, os.Getpid())
+func downloadCover(ctx context.Context, user storage.UserLayout, imageURL string) string {
+	return storeImage(ctx, user, imageURL, os.Getpid())
 }
 
 // SVG is deliberately absent: it is a document format that can carry <script>,
@@ -401,20 +454,26 @@ func generateTotp(secret string) string {
 
 // streamDownload streams a URL to disk and returns the written size and HTTP
 // status, for the 403 and magic-byte checks.
-func streamDownload(rawURL, destPath string, headers map[string]string) (int64, int) {
-	return streamDownloadWith(downloadClient(), rawURL, destPath, headers)
+func streamDownload(ctx context.Context, rawURL, destPath string, headers map[string]string) (int64, int) {
+	budget := int64(maxDownloadBytes)
+	return streamDownloadWith(ctx, downloadClient(), rawURL, destPath, headers, &budget)
 }
 
 // streamDownloadGuarded is streamDownload for an address this server did not
 // choose: every connection is checked against the private ranges. outboundguard.go
 // explains why that belongs at the socket rather than at the URL.
-func streamDownloadGuarded(rawURL, destPath string, headers map[string]string) (int64, int) {
-	return streamDownloadWith(guardedDownloadClient(), rawURL, destPath, headers)
+func streamDownloadGuarded(ctx context.Context, rawURL, destPath string, headers map[string]string) (int64, int) {
+	budget := int64(maxDownloadBytes)
+	return streamDownloadWith(ctx, guardedDownloadClient(), rawURL, destPath, headers, &budget)
 }
 
-func streamDownloadWith(client *http.Client, rawURL, destPath string, headers map[string]string) (int64, int) {
+// streamDownloadWith treats a file that goes over the budget as a failed one.
+// Whatever was transferred is taken off the budget, also when it came to nothing.
+func streamDownloadWith(ctx context.Context, client *http.Client, rawURL, destPath string, headers map[string]string, budget *int64) (int64, int) {
+	ctx, stop := activity.Watch(ctx, transferIdle, errTransferIdle)
+	defer stop()
 	// Unsanitised: these are presigned CDN links whose signature covers the path.
-	request, failure := newOutboundRequest(http.MethodGet, rawURL, "", headers)
+	request, failure := newOutboundRequest(ctx, http.MethodGet, rawURL, "", headers)
 	if failure != nil {
 		return 0, 0
 	}
@@ -430,13 +489,17 @@ func streamDownloadWith(client *http.Client, rawURL, destPath string, headers ma
 	if response.StatusCode >= 400 {
 		return 0, response.StatusCode
 	}
+	if response.ContentLength > *budget {
+		return 0, response.StatusCode
+	}
 	output, failure := os.Create(destPath)
 	if failure != nil {
 		return 0, response.StatusCode
 	}
-	written, copyFailure := io.Copy(output, io.LimitReader(response.Body, maxDownloadBytes))
+	written, copyFailure := io.Copy(output, io.LimitReader(activity.Reader(ctx, response.Body), *budget+1))
+	*budget -= written
 	closeFailure := output.Close()
-	if copyFailure != nil || closeFailure != nil {
+	if copyFailure != nil || closeFailure != nil || *budget < 0 {
 		// A truncated file would pass the size checks in SaveDownload and land in the
 		// library as a corrupt model.
 		_ = os.Remove(destPath)

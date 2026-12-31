@@ -151,6 +151,9 @@
 .md-settings-dialog { width: min(520px, 100%); margin: auto; }
 .md-settings-dialog > .md-h2 { margin-bottom: 12px; overflow-wrap: anywhere; }
 .md-settings-dialog-text { margin-bottom: 16px; color: var(--text2); line-height: 22px; overflow-wrap: anywhere; }
+.md-settings-dialog-check { align-items: flex-start; margin-bottom: 20px; }
+.md-settings-dialog-check input { margin-top: 3px; }
+.md-settings-dialog-check small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; line-height: 19px; overflow-wrap: anywhere; }
 .md-steps { display: flex; gap: 12px 24px; flex-wrap: wrap; margin: 0 0 20px; padding: 0; list-style: none; color: var(--muted); }
 .md-steps li { display: flex; align-items: center; gap: 10px; }
 .md-steps li.on { color: var(--text); font-weight: 600; }

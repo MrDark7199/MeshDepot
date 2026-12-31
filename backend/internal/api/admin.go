@@ -9,20 +9,22 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"meshdepot/internal/auth"
 	"meshdepot/internal/browser"
+	"meshdepot/internal/db"
 	"meshdepot/internal/dbutil"
 	"meshdepot/internal/health"
 	"meshdepot/internal/httpx"
+	"meshdepot/internal/logx"
 	"meshdepot/internal/platforms/tor"
 	"meshdepot/internal/publicid"
 	"meshdepot/internal/queuestate"
 	"meshdepot/internal/quota"
 	"meshdepot/internal/scheduler"
 	"meshdepot/internal/sso"
+	"meshdepot/internal/storage"
 	"meshdepot/internal/translate"
 	"meshdepot/internal/version"
 )
@@ -208,6 +210,12 @@ func (server *Server) AdminUpdate(responseWriter http.ResponseWriter, request *h
 	httpx.Success(responseWriter, row)
 }
 
+// lateFilesPause is how long a stopped download may still write after its
+// account is gone.
+const lateFilesPause = time.Minute
+
+// AdminDelete removes an account. Its files stay on the disk unless delete_files
+// asks for them too.
 func (server *Server) AdminDelete(responseWriter http.ResponseWriter, request *http.Request) {
 	id, ok := server.requireUserByPublicID(responseWriter, request)
 	if !ok {
@@ -216,9 +224,34 @@ func (server *Server) AdminDelete(responseWriter http.ResponseWriter, request *h
 	if !server.guardLastAdmin(responseWriter, id) {
 		return
 	}
-	dbutil.ExecLogged(server.DB, "DELETE FROM users WHERE id = ?", id)
+	// Read before the cascade takes them: a running download would go on writing.
+	jobs, _ := dbutil.QueryMaps(server.DB, "SELECT id FROM job_queue WHERE user_id = ? AND status = 'running'", id)
+	// The row first, the files after: files removed up front would be gone even if
+	// the account stayed.
+	if _, failure := server.DB.Exec("DELETE FROM users WHERE id = ?", id); failure != nil {
+		logx.Errorf("[api] account %d could not be deleted: %v", id, failure)
+		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
+		return
+	}
 	server.Auth.Sessions().DeleteAllForUser(id)
-	httpx.Success(responseWriter, nil)
+	if server.CancelJob != nil {
+		for _, job := range jobs {
+			server.CancelJob(coerce.Int(job["id"]))
+		}
+	}
+	if request.URL.Query().Get("delete_files") != "1" {
+		httpx.Success(responseWriter, map[string]any{"files_deleted": false})
+		return
+	}
+	files := storage.New(server.Cfg.BasePathData).User(request.PathValue("id"))
+	failure := files.Remove()
+	if failure != nil {
+		logx.Errorf("[api] files of a deleted account remain in %s: %v", files.Root(), failure)
+	}
+	if len(jobs) > 0 {
+		time.AfterFunc(lateFilesPause, func() { _ = files.Remove() })
+	}
+	httpx.Success(responseWriter, map[string]any{"files_deleted": failure == nil})
 }
 
 func (server *Server) AdminResetPassword(responseWriter http.ResponseWriter, request *http.Request) {
@@ -243,7 +276,13 @@ func (server *Server) AdminResetPassword(responseWriter http.ResponseWriter, req
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
 	}
-	dbutil.ExecLogged(server.DB, "UPDATE users SET hash = ?, must_change_password = 1 WHERE id = ?", hash, id)
+	// An API key gets in without the password, so a reset that left them standing
+	// would lock out only half of whoever it is meant for.
+	if failure := server.storePassword(id, hash, true, true); failure != nil {
+		logx.Errorf("[api] password reset: %v", failure)
+		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
+		return
+	}
 	// Locks out an attacker who had hijacked a session before the reset.
 	server.Auth.Sessions().DeleteAllForUser(id)
 	httpx.SuccessMessage(responseWriter, nil, "Password reset")
@@ -253,7 +292,8 @@ func (server *Server) AdminDetail(responseWriter http.ResponseWriter, request *h
 	// No resolution needed: the row is looked up by the same id the path carries.
 	row, ok := server.fetchRow(responseWriter,
 		`SELECT id AS numeric_id, public_id AS id, name, email, admin, state, must_change_password,
-			storage_quota_bytes, created_at, updated_at
+			storage_quota_bytes, created_at, updated_at,
+			(COALESCE(totp_secret, '') != '' OR EXISTS (SELECT 1 FROM user_passkeys p WHERE p.user_id = users.id)) AS second_factor
 		 FROM users WHERE public_id = ? LIMIT 1`,
 		request.PathValue("id"))
 	if !ok {
@@ -288,7 +328,7 @@ func (server *Server) AdminStats(responseWriter http.ResponseWriter, request *ht
 	if server.DB.QueryRow("SELECT created_at FROM designs ORDER BY created_at DESC LIMIT 1").Scan(&newestStr) == nil {
 		newest = newestStr
 	}
-	free, total := diskSpace(server.Cfg.BasePathData)
+	free, total := storage.DiskSpace(server.Cfg.BasePathData)
 	httpx.Success(responseWriter, map[string]any{
 		"user_count": userTotal, "active_users": userActive,
 		"design_count": countScalar("SELECT COUNT(*) FROM designs"),
@@ -316,7 +356,7 @@ func (server *Server) AdminHealth(responseWriter http.ResponseWriter, request *h
 	// long before the check could run.
 
 	// 1) Storage.
-	free, total := diskSpace(server.Cfg.BasePathData)
+	free, total := storage.DiskSpace(server.Cfg.BasePathData)
 	used := total - free
 	percent := 0
 	if total > 0 {
@@ -392,10 +432,13 @@ func (server *Server) AdminHealth(responseWriter http.ResponseWriter, request *h
 	}
 	checks["scheduler"] = schedulerCheck
 
-	// 5) Tor - SOCKS port reachable?
-	if conn, failure := net.DialTimeout("tcp", tor.SocksAddr, time.Second); failure == nil {
+	// 5) Tor - switched off, or SOCKS port reachable?
+	torAddress := map[string]any{"address": tor.SocksAddr}
+	if !tor.Enabled() {
+		checks["tor"] = map[string]any{"label_key": "health_tor_label", "status": "off", "message_key": "health_tor_off"}
+	} else if conn, failure := net.DialTimeout("tcp", tor.SocksAddr, time.Second); failure == nil {
 		conn.Close()
-		checks["tor"] = map[string]any{"label_key": "health_tor_label", "status": "ok", "message_key": "health_tor_ok"}
+		checks["tor"] = map[string]any{"label_key": "health_tor_label", "status": "ok", "message_key": "health_tor_ok", "vars": torAddress}
 	} else {
 		checks["tor"] = map[string]any{"label_key": "health_tor_label", "status": "error", "message_key": "health_tor_error", "detail": failure.Error()}
 	}
@@ -609,8 +652,12 @@ func (server *Server) guardLastAdmin(responseWriter http.ResponseWriter, targetI
 	if server.DB.QueryRow("SELECT admin, hash FROM users WHERE id = ? LIMIT 1", targetID).Scan(&isAdmin, &hash) != nil || isAdmin != 1 {
 		return true
 	}
+	// Never taken, so nobody loses anything with it.
+	if hash == db.UnclaimedHash {
+		return true
+	}
 	var count int
-	server.DB.QueryRow("SELECT COUNT(*) FROM users WHERE admin = 1 AND state = 'active'").Scan(&count)
+	server.DB.QueryRow("SELECT COUNT(*) FROM users WHERE admin = 1 AND state = 'active' AND hash != ?", db.UnclaimedHash).Scan(&count)
 	if count <= 1 {
 		httpx.Error(responseWriter, http.StatusConflict, "error.last_admin")
 		return false
@@ -637,14 +684,6 @@ func (server *Server) loadSettings(query string) map[string]any {
 		}
 	}
 	return result
-}
-
-func diskSpace(path string) (free, total int64) {
-	var stat syscall.Statfs_t
-	if failure := syscall.Statfs(path, &stat); failure != nil {
-		return 0, 0
-	}
-	return int64(stat.Bavail) * int64(stat.Bsize), int64(stat.Blocks) * int64(stat.Bsize)
 }
 
 func fmtBytes(bytes int64) string {

@@ -3,6 +3,7 @@ import { Icon } from '../Icon'
 import { UserAvatar } from '../UserAvatar'
 import { useI18n } from '../../i18n/index'
 import { api } from '../../services/api'
+import { useAuth } from '../../services/AuthContext'
 import { formatBytes } from '../../settings/format'
 import { Actions, Cell, ConfirmDialog, Facts, Field, Fields, Loading, Notice, Row, RowMenu, SaveButton, Section, Status, Table, ToggleRow } from '../../settings/ui'
 import { formatDate } from '../../utils/datetime'
@@ -65,6 +66,7 @@ function shortID(value: string): string {
 
 function EditUser(props: { userId: string; onlyAdmin: () => boolean; onToggle: () => Promise<void>; onDelete: () => void; onChanged: () => void; onClose: () => void; showToast: Toast }) {
   const { translate, lang } = useI18n()
+  const { user: me } = useAuth()
   const [user, setUser] = createSignal<any>(null)
   const [form, setForm] = createSignal<any>({})
   const [saving, setSaving] = createSignal(false)
@@ -133,6 +135,18 @@ function EditUser(props: { userId: string; onlyAdmin: () => boolean; onToggle: (
     finally { setResetting(false) }
   }
 
+  const [askingFactor, setAskingFactor] = createSignal(false)
+  const [removingFactor, setRemovingFactor] = createSignal(false)
+  const removeFactor = async () => {
+    setRemovingFactor(true)
+    try {
+      await api.adminResetSecondFactor(props.userId)
+      props.showToast(translate('factor_reset_done'))
+      await load(false)
+    } catch (failure: unknown) { props.showToast(translate(errorKey(failure)), 'error') }
+    finally { setRemovingFactor(false); setAskingFactor(false) }
+  }
+
   const toggle = async () => {
     setToggling(true)
     await props.onToggle()
@@ -171,6 +185,19 @@ function EditUser(props: { userId: string; onlyAdmin: () => boolean; onToggle: (
           <button class="md-btn" disabled={resetting()} onClick={reset}>{translate('set_reset_password')}</button>
         </Fields>
       </Section>
+      {/* The own one is changed under Sign-in, where it asks for the password. */}
+      <Show when={props.userId !== me()?.id}>
+        <Section title={translate('factor_second')} hint={translate('factor_reset_hint')}>
+          <Status kind={user().second_factor ? 'ok' : ''}>{translate(user().second_factor ? 'factor_on' : 'factor_off')}</Status>
+          <Show when={user().second_factor}>
+            <Actions><button class="md-btn" onClick={() => setAskingFactor(true)}>{translate('factor_reset')}</button></Actions>
+          </Show>
+        </Section>
+      </Show>
+      <Show when={askingFactor()}>
+        <ConfirmDialog danger busy={removingFactor()} title={translate('factor_reset_title', { name: user().name })} body={translate('factor_reset_body')}
+          confirmLabel={translate('factor_reset')} onCancel={() => setAskingFactor(false)} onConfirm={removeFactor} />
+      </Show>
       <Section title={translate('set_user_details')}>
         <Facts items={[
           [translate('admin_field_id'), <span class="md-settings-code" title={user().id}>{shortID(user().id)}</span>],
@@ -193,6 +220,9 @@ export function TabUsers(props: { showToast: Toast }) {
   const [creating, setCreating] = createSignal(false)
   const [pendingDelete, setPendingDelete] = createSignal<any>(null)
   const [deleting, setDeleting] = createSignal(false)
+  const [deleteFiles, setDeleteFiles] = createSignal(false)
+  // Off for every account anew: the files are gone for good.
+  const askDelete = (user: any) => { setDeleteFiles(false); setPendingDelete(user) }
 
   const load = () => api.adminListUsers()
     .then((response: any) => { setUsers(response.data || []); setError('') })
@@ -220,8 +250,10 @@ export function TabUsers(props: { showToast: Toast }) {
   const remove = async (user: any) => {
     setDeleting(true)
     try {
-      await api.adminDeleteUser(user.id)
-      props.showToast(translate('toast_user_deleted'))
+      const withFiles = deleteFiles()
+      const { data } = await api.adminDeleteUser(user.id, withFiles)
+      if (withFiles && !data.files_deleted) props.showToast(translate('set_user_files_remain'), 'error')
+      else props.showToast(translate('toast_user_deleted'))
       if (editing() === user.id) closeForm()
       await load()
     } catch (failure: unknown) { props.showToast(translate('admin_delete_failed') + ': ' + translate(errorKey(failure)), 'error') }
@@ -262,7 +294,7 @@ export function TabUsers(props: { showToast: Toast }) {
                       <Show when={!onlyAdmin(user)}>
                         <RowMenu label={translate('set_more_for', { name: user.name })} items={[
                           { label: translate(active(user) ? 'admin_deactivate' : 'admin_activate'), run: () => toggle(user) },
-                          { label: translate('btn_delete'), danger: true, run: () => setPendingDelete(user) },
+                          { label: translate('btn_delete'), danger: true, run: () => askDelete(user) },
                         ]} />
                       </Show>
                     </Cell>
@@ -273,7 +305,7 @@ export function TabUsers(props: { showToast: Toast }) {
           </Section>
           <Show when={creating()}><CreateUser onDone={() => { closeForm(); load() }} showToast={props.showToast} /></Show>
           <Show when={editing()} keyed>{id =>
-            <EditUser userId={id} onlyAdmin={() => onlyAdmin(byId(id))} onToggle={() => toggle(byId(id))} onDelete={() => setPendingDelete(byId(id))}
+            <EditUser userId={id} onlyAdmin={() => onlyAdmin(byId(id))} onToggle={() => toggle(byId(id))} onDelete={() => askDelete(byId(id))}
               onChanged={load} onClose={closeForm} showToast={props.showToast} />
           }</Show>
         </Show>
@@ -281,7 +313,14 @@ export function TabUsers(props: { showToast: Toast }) {
       <Show when={pendingDelete()}>
         {user => (
           <ConfirmDialog danger busy={deleting()} title={translate('set_user_delete_title', { name: user().name })} body={translate('set_user_delete_body')}
-            confirmLabel={translate('btn_delete')} onCancel={() => setPendingDelete(null)} onConfirm={() => remove(user())} />
+            confirmLabel={translate(deleteFiles() ? 'set_user_delete_with_files' : 'set_user_delete_account')} onCancel={() => setPendingDelete(null)} onConfirm={() => remove(user())}>
+            <label class="md-check md-settings-dialog-check">
+              <input type="checkbox" checked={deleteFiles()} disabled={deleting()} onChange={event => setDeleteFiles(event.currentTarget.checked)} />
+              <span>{translate('set_user_delete_files')}<small>{deleteFiles()
+                ? translate('set_user_delete_files_on', { size: formatBytes(parseInt(user().used_bytes || '0')) })
+                : translate('set_user_delete_files_off', { folder: `user/${user().id}` })}</small></span>
+            </label>
+          </ConfirmDialog>
         )}
       </Show>
     </>

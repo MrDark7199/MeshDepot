@@ -34,7 +34,8 @@ export function QueuePage(props: QueuePageProps) {
     <main class="md-q">
       <h1 class="md-h1">{translate(heading())}</h1>
       <AddDesigns showToast={props.showToast} onOpenSettings={props.onOpenSettings} onOpenDesign={props.onOpenDesign}
-        onSaved={props.onSaved} onQueued={queued} />
+        onSaved={props.onSaved} onQueued={queued}
+        onImported={() => { props.onSaved(); props.downloads.refresh() }} />
       <QueueList downloads={props.downloads} onOpenSettings={props.onOpenSettings} onOpenDesign={props.onOpenDesign} />
     </main>
   )

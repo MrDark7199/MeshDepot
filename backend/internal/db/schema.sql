@@ -35,6 +35,8 @@ CREATE TABLE IF NOT EXISTS users (
     -- whole library for a re-download and is independent of the library sync.
     last_update_all_at   TEXT    DEFAULT NULL,
     totp_secret          TEXT    DEFAULT NULL,
+    -- 1 when the own second factor is asked for after single sign-on as well.
+    second_factor_after_sso INTEGER NOT NULL DEFAULT 0,
     created_at           TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at           TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -50,6 +52,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     user_id    INTEGER NOT NULL,
     persistent INTEGER NOT NULL DEFAULT 0,
     expires_at TEXT    NOT NULL,
+    -- 1 for a sign-in through the single sign-on provider.
+    sso        INTEGER NOT NULL DEFAULT 0,
     created_at TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
 );
@@ -57,6 +61,30 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);
 -- DeleteAllForUser (Passwortwechsel, Deaktivierung, Admin-Reset) löscht nach
 -- user_id; ohne diesen Index ist das ein Full Table Scan.
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
+
+-- Passkeys. One only works at the address it was made for, which is rp_id.
+-- credential is the library's own record: the public key, its counter and flags.
+CREATE TABLE IF NOT EXISTS user_passkeys (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id       INTEGER NOT NULL,
+    rp_id         TEXT    NOT NULL,
+    credential_id TEXT    NOT NULL UNIQUE,
+    credential    TEXT    NOT NULL,
+    name          TEXT    NOT NULL,
+    created_at    TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at  TEXT    DEFAULT NULL,
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_user_passkeys_user ON user_passkeys (user_id);
+
+-- One-time codes for when the second factor is lost. Only hashes are kept, and
+-- a used code is deleted.
+CREATE TABLE IF NOT EXISTS user_recovery_codes (
+    user_id   INTEGER NOT NULL,
+    code_hash TEXT    NOT NULL,
+    PRIMARY KEY (user_id, code_hash),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
 
 -- Who an account is at the single sign-on provider. subject is the provider's
 -- own identifier, which stays when the name or the address changes. An account
@@ -127,7 +155,16 @@ CREATE TABLE IF NOT EXISTS designs (
     rating             INTEGER NOT NULL DEFAULT 0,
     print_time_minutes INTEGER DEFAULT NULL,
     notes              TEXT    DEFAULT NULL,
+    -- The platform answered that it no longer offers the model. Taken back as soon
+    -- as a check finds it again.
     source_deleted     INTEGER NOT NULL DEFAULT 0,
+    -- Which of name, description and author the owner changed by hand, separated by
+    -- commas. An update check leaves these alone.
+    edited_fields      TEXT    NOT NULL DEFAULT '',
+    -- JSON list of files the platform lists but did not hand out, '' for none, and
+    -- since when.
+    missing_files      TEXT    NOT NULL DEFAULT '',
+    missing_since      TEXT    DEFAULT NULL,
     last_synced_at     TEXT    DEFAULT NULL,
     is_hidden          INTEGER NOT NULL DEFAULT 0,
     created_at         TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -136,7 +173,15 @@ CREATE TABLE IF NOT EXISTS designs (
 );
 CREATE INDEX IF NOT EXISTS idx_designs_user ON designs (user_id);
 CREATE INDEX IF NOT EXISTS idx_designs_platform ON designs (source_platform);
-CREATE TRIGGER IF NOT EXISTS trg_designs_updated AFTER UPDATE ON designs
+-- Only what somebody sees as a change to the design counts. The stamp of an
+-- update check does not: it reshuffled the default order of the library. A new
+-- version sets updated_at itself.
+DROP TRIGGER IF EXISTS trg_designs_updated;
+CREATE TRIGGER IF NOT EXISTS trg_designs_edited AFTER UPDATE ON designs
+WHEN OLD.name IS NOT NEW.name OR OLD.description IS NOT NEW.description OR OLD.author IS NOT NEW.author
+  OR OLD.license IS NOT NEW.license OR OLD.category IS NOT NEW.category OR OLD.rating IS NOT NEW.rating
+  OR OLD.print_time_minutes IS NOT NEW.print_time_minutes OR OLD.notes IS NOT NEW.notes
+  OR OLD.source_url IS NOT NEW.source_url OR OLD.cover_path IS NOT NEW.cover_path OR OLD.is_hidden IS NOT NEW.is_hidden
 BEGIN UPDATE designs SET updated_at = CURRENT_TIMESTAMP WHERE id = NEW.id; END;
 
 CREATE TABLE IF NOT EXISTS design_tags (
@@ -193,6 +238,20 @@ CREATE TABLE IF NOT EXISTS design_file_folders (
     FOREIGN KEY (design_file_id) REFERENCES design_files (id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS idx_dfe_hash ON design_file_entries (file_hash);
+
+-- Guides and other documents loaded from the platform, as they were last seen
+-- there. content_hash finds the entry that holds one.
+CREATE TABLE IF NOT EXISTS design_documents (
+    design_id    INTEGER NOT NULL,
+    url          TEXT    NOT NULL,
+    name         TEXT    NOT NULL,
+    etag         TEXT    NOT NULL DEFAULT '',
+    content_hash TEXT    NOT NULL,
+    -- 0: the content was in the design already, so the entry is not replaced.
+    stored       INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (design_id, url),
+    FOREIGN KEY (design_id) REFERENCES designs (id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS design_images (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,

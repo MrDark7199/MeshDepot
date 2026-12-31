@@ -2,7 +2,10 @@ import { createSignal, createEffect, For, Show, onMount } from 'solid-js'
 import { Icon } from '../components/Icon'
 import { Logo } from '../components/Logo'
 import { platformLabel } from '../constants/platforms'
+import { Menu } from '../design/Menu'
 import { useI18n } from '../i18n/index'
+import { api } from '../services/api'
+import { copyText } from '../utils/copyText'
 import { buildDescriptionFragment, descriptionCss } from '../utils/description'
 import { formatBytes } from '../utils/format'
 import '../public/public.css'
@@ -42,6 +45,7 @@ export default function SharePage(props: { token: string }) {
   const [failed, setFailed] = createSignal(false)
   const [activeImage, setActiveImage] = createSignal(0)
   const [broken, setBroken] = createSignal<Record<string, boolean>>({})
+  const [copied, setCopied] = createSignal(false)
 
   const base = `/api/v1/public/share/${encodeURIComponent(props.token)}`
 
@@ -51,6 +55,19 @@ export default function SharePage(props: { token: string }) {
       .then(payload => setDesign(payload.data))
       .catch(() => setFailed(true))
   })
+
+  const savePackage = () => {
+    const link = document.createElement('a')
+    link.href = `${base}/package`
+    link.download = ''
+    link.click()
+  }
+  const copyLink = async () => {
+    const url = api.shareLinkUrl(props.token)
+    if (!await copyText(url)) { window.prompt(translate('share_link_copy'), url); return }
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
 
   const images = () => {
     const shared = design()
@@ -137,8 +154,18 @@ export default function SharePage(props: { token: string }) {
                   </Show>
                 </p>
               </Show>
-              <Show when={(shared().files?.length ?? 0) > 1}>
-                <a class="md-btn primary md-public-all" href={`${base}/download`} download=""><Icon name="download" />{translate('share_link_download_all')}</a>
+              <Show when={shared().files?.length}>
+                <div class="md-public-get">
+                  <div class="md-split">
+                    <a class="md-btn primary" href={`${base}/download`} download="">
+                      <Icon name={copied() ? 'check' : 'download'} /><span role="status">{translate(copied() ? 'pub_link_copied' : 'share_link_download_all')}</span>
+                    </a>
+                    <Menu class="md-btn primary" label={translate('pub_more_ways')} groups={() => [{ items: [
+                      { label: translate('pub_save_package'), hint: translate('pub_save_package_hint'), icon: 'cube', onSelect: savePackage },
+                      { label: translate('pub_copy_link'), hint: translate('pub_copy_link_hint'), icon: 'link', onSelect: copyLink },
+                    ] }]}><Icon name="chevronDown" size={16} /></Menu>
+                  </div>
+                </div>
               </Show>
 
               <section>

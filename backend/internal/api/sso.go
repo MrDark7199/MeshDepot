@@ -81,12 +81,18 @@ func (server *Server) SSOInfo(responseWriter http.ResponseWriter, request *http.
 	if !ok {
 		return
 	}
+	_, setup, failure := server.unclaimedAdmin()
+	if failure != nil {
+		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
+		return
+	}
 	name := ""
 	if settings.Usable() {
 		name = settings.Name
 	}
 	httpx.Success(responseWriter, map[string]any{
 		"enabled": settings.Usable(), "name": name, "password_login": settings.PasswordLoginAllowed(),
+		"passkeys": server.Auth.PasskeysOffered(), "setup": setup,
 	})
 }
 
@@ -154,8 +160,19 @@ func (server *Server) SSOCallback(responseWriter http.ResponseWriter, request *h
 		ssoReturn(responseWriter, request, "sso_error", ssoErrorKey(failure))
 		return
 	}
-	// No second factor here: that is the provider's part.
-	server.Auth.Sessions().StartForUser(responseWriter, signedInUserID, flow.Remember)
+	// The second factor is the provider's part, unless the member wants the own
+	// one as well.
+	secondStep, failure := server.Auth.SecondStepAfterSSO(responseWriter, signedInUserID, flow.Remember)
+	if failure != nil {
+		logx.Errorf("[sso] second factor: %v", failure)
+		ssoReturn(responseWriter, request, "sso_error", "error.sso_failed")
+		return
+	}
+	if secondStep {
+		ssoReturn(responseWriter, request, "sso", "second_factor")
+		return
+	}
+	server.Auth.Sessions().StartAfterSSO(responseWriter, signedInUserID, flow.Remember)
 	outcome := "session"
 	if flow.Remember {
 		outcome = "remember"
@@ -165,7 +182,7 @@ func (server *Server) SSOCallback(responseWriter http.ResponseWriter, request *h
 
 // ssoErrorKey names what the person can act on; anything else goes to the log.
 func ssoErrorKey(failure error) string {
-	for _, known := range []error{sso.ErrNoAccount, sso.ErrEmailTaken, sso.ErrAlreadyLinked, sso.ErrDeactivated} {
+	for _, known := range []error{sso.ErrNoAccount, sso.ErrEmailTaken, sso.ErrAlreadyLinked, sso.ErrDeactivated, sso.ErrPasswordOwed} {
 		if errors.Is(failure, known) {
 			return known.Error()
 		}

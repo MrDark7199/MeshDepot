@@ -34,7 +34,14 @@ export const PLATFORM_LABELS: Record<string, string> = {
  * therefore not live in PLATFORM_LABELS; the value there is only a fallback.
  */
 export const platformLabel = (key: string, translate: (k: string) => string): string =>
-  key === 'manual' ? translate('platform_manual') : (PLATFORM_LABELS[key] || key)
+  key === 'manual' ? translate('platform_manual') : key === SHARED_LINK || key === SHARED_FILE ? 'MeshDepot' : (PLATFORM_LABELS[key] || key)
+
+/** Platforms of queue entries that bring a design from another MeshDepot. */
+export const SHARED_LINK = 'meshdepot'
+export const SHARED_FILE = 'package'
+
+/** Whether a link leads to the share page of a MeshDepot. */
+export const isShareLink = (url: string): boolean => detectPlatformFromUrl(url) === 'manual' && /[?&]share=[0-9a-f]{32}(?![0-9a-z])/i.test(url)
 
 /** Base URL per platform (e.g. to resolve relative links in descriptions). */
 export const PLATFORM_BASES: Record<string, string> = {

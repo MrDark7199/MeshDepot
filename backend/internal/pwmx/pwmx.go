@@ -168,6 +168,9 @@ func (file *File) parsePreview(address int) error {
 	width := le32(file.raw, body+0x00)
 	height := le32(file.raw, body+0x08)
 	dataOffset := body + 12
+	if width > maxResolution || height > maxResolution {
+		return fmt.Errorf("pwmx: PREVIEW claims %dx%d pixels", width, height)
+	}
 	requiredBytes := int(width) * int(height) * 2
 	if dataOffset+requiredBytes > len(file.raw) {
 		return fmt.Errorf("pwmx: PREVIEW data outside the file (%dx%d)", width, height)

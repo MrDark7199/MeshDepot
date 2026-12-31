@@ -12,6 +12,7 @@ package platforms
 
 import (
 	"archive/zip"
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,6 +23,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +33,9 @@ import (
 // Short enough to go unnoticed, long enough that a platform does not read a
 // design's files as a burst - Thingiverse starts refusing after very few.
 const browserImportPause = 400 * time.Millisecond
+
+// The extension waits for the answer while the guides are loaded.
+const documentImportTimeout = 10 * time.Minute
 
 // Well above any real design, so a malformed request cannot turn into an
 // unbounded series of downloads.
@@ -123,7 +128,7 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 		return BrowserImportOutcome{}, errors.New("error.no_files")
 	}
 
-	temporaryDirectory, failure := makeTempDir(owner.Layout)
+	temporaryDirectory, failure := makeTempDir(context.Background(), owner.Layout)
 	if failure != nil {
 		return BrowserImportOutcome{}, failure
 	}
@@ -131,6 +136,7 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 	var files []DownloadedFile
 	var skipped []string
 	usedNames := map[string]bool{}
+	budget := NewArchiveBudget()
 	for index, entry := range preferPrintable(request.Files) {
 		// Paced: Thingiverse answers 429 to a handful of requests in quick succession.
 		if index > 0 {
@@ -143,12 +149,12 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 		name := safeImportName(entry.Name, index)
 		// The browser numbers duplicates per download folder, not per model, so two
 		// plates can arrive under one name and overwrite each other.
-		name = uniqueName(name, usedNames)
+		name = UniqueName(name, usedNames)
 		usedNames[strings.ToLower(name)] = true
 
 		destination := filepath.Join(temporaryDirectory, name)
 		// Guarded: this address came from a client. See outboundguard.go.
-		written, status := streamDownloadGuarded(url, destination, nil)
+		written, status := streamDownloadGuarded(context.Background(), url, destination, nil)
 		if status >= 400 || written < minValidFileBytes {
 			_ = os.Remove(destination)
 			skipped = append(skipped, url)
@@ -163,7 +169,7 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 				destination, name = renamed, better
 			}
 		}
-		files = append(files, unpackIfArchive(temporaryDirectory, destination, name, usedNames)...)
+		files = append(files, unpackIfArchive(temporaryDirectory, destination, name, usedNames, budget)...)
 	}
 
 	return finishBrowserImport(database, owner, request, temporaryDirectory, files, skipped)
@@ -183,15 +189,16 @@ func ImportUploadsFromBrowser(database *sql.DB, owner Owner, request BrowserImpo
 	if len(uploads) == 0 {
 		return BrowserImportOutcome{}, errors.New("error.no_files:No files were sent with this import.")
 	}
-	temporaryDirectory, failure := makeTempDir(owner.Layout)
+	temporaryDirectory, failure := makeTempDir(context.Background(), owner.Layout)
 	if failure != nil {
 		return BrowserImportOutcome{}, failure
 	}
 
 	var files []DownloadedFile
 	usedNames := map[string]bool{}
+	budget := NewArchiveBudget()
 	for index, upload := range uploads {
-		name := uniqueName(safeImportName(upload.Name, index), usedNames)
+		name := UniqueName(safeImportName(upload.Name, index), usedNames)
 		usedNames[strings.ToLower(name)] = true
 
 		destination := filepath.Join(temporaryDirectory, name)
@@ -200,7 +207,7 @@ func ImportUploadsFromBrowser(database *sql.DB, owner Owner, request BrowserImpo
 			_ = os.Remove(destination)
 			continue
 		}
-		files = append(files, unpackIfArchive(temporaryDirectory, destination, name, usedNames)...)
+		files = append(files, unpackIfArchive(temporaryDirectory, destination, name, usedNames, budget)...)
 	}
 	return finishBrowserImport(database, owner, request, temporaryDirectory, files, nil)
 }
@@ -233,6 +240,10 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 	// Again, now that any archive has been opened: the first pass judges what to
 	// download and cannot see inside a ZIP.
 	files = preferPrintableFiles(files)
+	public, publicKnown := PublicMetadata(request.Platform, request.SourceURL)
+	if publicKnown {
+		files = dropGeneratedPDF(files, public.DocumentSizes)
+	}
 	if len(files) == 0 {
 		return BrowserImportOutcome{SkippedURL: skipped}, errors.New(
 			"error.browser_import_no_files:None of the files could be downloaded. " +
@@ -247,12 +258,16 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 		if failure != nil {
 			return BrowserImportOutcome{SkippedURL: skipped}, failure
 		}
+		stored, unloaded := addPublicDocuments(database, owner, request, request.AttachToDesignID)
 		return BrowserImportOutcome{
-			DesignID: request.AttachToDesignID, FileCount: added, SkippedURL: skipped,
+			DesignID: request.AttachToDesignID, FileCount: added + stored, SkippedURL: append(skipped, unloaded...),
 		}, nil
 	}
 
-	enrichFromPlatform(&request)
+	pagePictures := pictureURLs(request)
+	if publicKnown {
+		mergePublicMetadata(&request, public)
+	}
 
 	result := Result{
 		Name:        strings.TrimSpace(request.Name),
@@ -262,26 +277,14 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 		Tags:        uniqueStrings(request.Tags),
 		Files:       files,
 	}
-	// Cover first, then the gallery. Deduplicated, because the cover is usually the
-	// first gallery picture as well.
-	var imageURLs []string
-	seenImages := map[string]bool{}
-	for _, candidate := range append([]string{request.CoverURL}, request.ImageURLs...) {
-		trimmed := strings.TrimSpace(candidate)
-		if trimmed == "" || seenImages[trimmed] {
-			continue
-		}
-		seenImages[trimmed] = true
-		imageURLs = append(imageURLs, trimmed)
-		if len(imageURLs) >= maxBrowserImportImages {
-			break
-		}
+	pictures := pictureURLs(request)
+	stored := downloadAllImagesGuarded(context.Background(), owner.Layout, pictures)
+	if len(stored) == 0 && !slices.Equal(pictures, pagePictures) {
+		stored = downloadAllImagesGuarded(context.Background(), owner.Layout, pagePictures)
 	}
-	if len(imageURLs) > 0 {
-		if stored := downloadAllImagesGuarded(owner.Layout, imageURLs); len(stored) > 0 {
-			result.CoverPath = stored[0]
-			result.AllImages = stored
-		}
+	if len(stored) > 0 {
+		result.CoverPath = stored[0]
+		result.AllImages = stored
 	}
 
 	designID, failure := SaveDownload(database, owner, request.Platform, request.SourceURL, result)
@@ -289,8 +292,9 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 		return BrowserImportOutcome{SkippedURL: skipped}, failure
 	}
 
+	documents, unloaded := addPublicDocuments(database, owner, request, designID)
 	outcome := BrowserImportOutcome{
-		DesignID: designID, FileCount: len(files), SkippedURL: skipped,
+		DesignID: designID, FileCount: len(files) + documents, SkippedURL: append(skipped, unloaded...),
 		Name: result.Name, Description: result.Description,
 	}
 	if request.AddToCollection {
@@ -301,11 +305,31 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 	return outcome, nil
 }
 
+// addPublicDocuments loads the guides the extension does not see. They are public,
+// so the server fetches them itself. The design is stored by now and stays
+// without them if that fails.
+func addPublicDocuments(database *sql.DB, owner Owner, request BrowserImportRequest, designID int) (stored int, unloaded []string) {
+	if request.Platform != "makerworld" {
+		return 0, nil
+	}
+	ctx, done := context.WithTimeout(context.Background(), documentImportTimeout)
+	defer done()
+	fetched, failed := FetchDocuments(ctx, database, owner, designID, makerWorldPublicDocuments(ctx, request.SourceURL), nil)
+	for _, document := range failed {
+		unloaded = append(unloaded, document.URL)
+	}
+	if failure := SaveDocuments(database, owner, designID, fetched); failure != nil {
+		logx.Errorf("[browser-import] design %d: the guides could not be stored: %v", designID, failure)
+		return 0, unloaded
+	}
+	return len(fetched), unloaded
+}
+
 // filenameFromDisposition asks the CDN what the file is called. A HEAD is cheap
 // next to the download that just happened, and the answer is better than the
 // browser's: "GTA6_LOGO++V2.3mf" rather than "GTA6_LOGO++V2(1).3mf".
 func filenameFromDisposition(url string) string {
-	request, failure := newOutboundRequest(http.MethodHead, url, "", nil)
+	request, failure := newOutboundRequest(context.Background(), http.MethodHead, url, "", nil)
 	if failure != nil {
 		return ""
 	}
@@ -347,35 +371,30 @@ func sanitiseImportName(reported string) string {
 	return name
 }
 
-// uniqueName returns a name not yet in taken, adding "-2", "-3", … before the
+// UniqueName returns a name not yet in taken, adding "-2", "-3", … before the
 // extension. Case-insensitive, so it also holds on a filesystem that is.
-func uniqueName(name string, taken map[string]bool) string {
-	if !taken[strings.ToLower(name)] {
+func UniqueName(name string, taken map[string]bool) string {
+	return uniqueNameWhere(name, func(candidate string) bool { return taken[strings.ToLower(candidate)] })
+}
+
+func uniqueNameWhere(name string, taken func(string) bool) string {
+	if !taken(name) {
 		return name
 	}
 	extension := filepath.Ext(name)
 	base := strings.TrimSuffix(name, extension)
 	for counter := 2; ; counter++ {
 		candidate := fmt.Sprintf("%s-%d%s", base, counter, extension)
-		if !taken[strings.ToLower(candidate)] {
+		if !taken(candidate) {
 			return candidate
 		}
 	}
 }
 
-// enrichFromPlatform fills in what the browser could not read: Printables loads
+// mergePublicMetadata fills in what the browser could not read: Printables loads
 // its description only when the reader asks for it, so the extension sees the
 // summary line and nothing more. Only gaps are filled - except the description,
 // where the longer text wins, which is the whole reason this exists.
-func enrichFromPlatform(request *BrowserImportRequest) {
-	public, ok := PublicMetadata(request.Platform, request.SourceURL)
-	if !ok {
-		return
-	}
-	mergePublicMetadata(request, public)
-}
-
-// mergePublicMetadata is the rule alone, so it can be tested without a network.
 func mergePublicMetadata(request *BrowserImportRequest, public PublicMeta) {
 	if strings.TrimSpace(request.Name) == "" {
 		request.Name = public.Name
@@ -389,37 +408,56 @@ func mergePublicMetadata(request *BrowserImportRequest, public PublicMeta) {
 	if len(request.Tags) == 0 {
 		request.Tags = public.Tags
 	}
-	// Appended rather than replacing: each side sees pictures the other does not.
-	// SaveDownload deduplicates by content.
-	request.ImageURLs = append(request.ImageURLs, public.ImageURLs...)
+	// Replacing rather than appending: the page shows scaled and cropped versions
+	// of the same pictures, which no comparison by content recognises as duplicates.
+	if len(public.ImageURLs) > 0 {
+		request.CoverURL = public.ImageURLs[0]
+		request.ImageURLs = public.ImageURLs
+	}
+}
+
+// pictureURLs lists the cover first, then the gallery. Deduplicated, because the
+// cover is usually the first gallery picture as well.
+func pictureURLs(request BrowserImportRequest) []string {
+	var urls []string
+	for _, candidate := range append([]string{request.CoverURL}, request.ImageURLs...) {
+		trimmed := strings.TrimSpace(candidate)
+		if trimmed == "" || slices.Contains(urls, trimmed) {
+			continue
+		}
+		urls = append(urls, trimmed)
+		if len(urls) >= maxBrowserImportImages {
+			break
+		}
+	}
+	return urls
 }
 
 // unpackIfArchive turns a container into the files it holds and leaves a model
 // alone, decided by content rather than by name: Chrome does not know a
 // download's filename when it reports it, and a Printables archive was filed as
 // one model instead of the eight files inside it. A 3MF is a ZIP too, but it
-// always carries its model under 3D/. Anything unreadable is kept as it arrived.
-func unpackIfArchive(temporaryDirectory, path, name string, usedNames map[string]bool) []DownloadedFile {
+// always carries its model under 3D/. What cannot be unpacked completely, or is
+// too large to, is kept as it arrived: nothing goes missing that way.
+func unpackIfArchive(temporaryDirectory, path, name string, usedNames map[string]bool, budget *ArchiveBudget) []DownloadedFile {
 	asItArrived := []DownloadedFile{{TempPath: path, Name: name}}
 
 	reader, failure := zip.OpenReader(path)
 	if failure != nil {
 		return asItArrived
 	}
-	isModel := isModelPackage(&reader.Reader)
-	reader.Close()
-	if isModel {
+	defer reader.Close()
+	if isModelPackage(&reader.Reader) {
 		return asItArrived
 	}
-
-	extracted := extractZipFile(temporaryDirectory, path)
+	extracted, failure := UnpackArchive(&reader.Reader, temporaryDirectory, usedNames, budget)
+	if failure != nil {
+		logx.Warnf("[archive] %s is kept as it is: %v", name, failure)
+	}
 	if len(extracted) == 0 {
 		return asItArrived
 	}
 	_ = os.Remove(path)
-	for _, entry := range extracted {
-		usedNames[strings.ToLower(entry.Name)] = true
-	}
 	return extracted
 }
 
@@ -436,39 +474,72 @@ func isModelPackage(reader *zip.Reader) bool {
 }
 
 // preferPrintableFiles narrows a file list to what belongs in a model library:
-// a platform lists the brochure and the wiring diagram beside the parts. The
-// same rule the Thingiverse downloader follows, with the same escape - when
-// nothing looks printable the whole list is kept.
+// the parts and the PDF instructions, not the photos beside them. When nothing
+// looks printable the whole list is kept.
 func preferPrintableFiles(files []DownloadedFile) []DownloadedFile {
-	var printable []DownloadedFile
+	return partsAndInstructions(files, func(file DownloadedFile) string { return file.Name })
+}
+
+// partsAndInstructions leaves the dropped files in the temp directory, and they
+// go with it.
+func partsAndInstructions[File any](files []File, nameOf func(File) string) []File {
+	var kept []File
+	parts := 0
 	for _, file := range files {
-		if printableExtPattern.MatchString(file.Name) {
-			printable = append(printable, file)
+		name := nameOf(file)
+		if printableExtPattern.MatchString(name) {
+			parts++
+		} else if !isPDF(name) {
+			continue
 		}
+		kept = append(kept, file)
 	}
-	if len(printable) == 0 {
+	if parts == 0 {
 		return files
 	}
-	// The ones left behind are in the temp directory and go with it.
-	return printable
+	return kept
+}
+
+func isPDF(name string) bool {
+	return strings.EqualFold(path.Ext(name), ".pdf")
+}
+
+// dropGeneratedPDF removes the summary Printables writes into every archive.
+// Names inside an archive need not match the page, so the size tells the
+// designer's PDFs apart. It only drops something once all of them were found: a
+// PDF too many is a smaller fault than missing instructions.
+func dropGeneratedPDF(files []DownloadedFile, uploadedSizes []int64) []DownloadedFile {
+	remaining := slices.Clone(uploadedSizes)
+	var kept []DownloadedFile
+	for _, file := range files {
+		if isPDF(file.Name) {
+			info, failure := os.Stat(file.TempPath)
+			if failure != nil {
+				return files
+			}
+			match := slices.Index(remaining, info.Size())
+			if match < 0 {
+				continue
+			}
+			remaining = slices.Delete(remaining, match, match+1)
+		}
+		kept = append(kept, file)
+	}
+	if len(remaining) > 0 || len(kept) == 0 {
+		return files
+	}
+	return kept
 }
 
 func preferPrintable(entries []BrowserImportFile) []BrowserImportFile {
-	var printable []BrowserImportFile
-	for _, entry := range entries {
-		name := entry.Name
-		if name == "" {
-			// No name from the client - judge by the address, which usually holds one.
-			if parsed, failure := url.Parse(entry.URL); failure == nil {
-				name = path.Base(parsed.Path)
-			}
+	return partsAndInstructions(entries, func(entry BrowserImportFile) string {
+		if entry.Name != "" {
+			return entry.Name
 		}
-		if printableExtPattern.MatchString(name) {
-			printable = append(printable, entry)
+		// No name from the client - judge by the address, which usually holds one.
+		if parsed, failure := url.Parse(entry.URL); failure == nil {
+			return path.Base(parsed.Path)
 		}
-	}
-	if len(printable) == 0 {
-		return entries
-	}
-	return printable
+		return ""
+	})
 }

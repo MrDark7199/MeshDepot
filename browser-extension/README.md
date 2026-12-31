@@ -46,6 +46,12 @@ background; the content scripts are injected when the page loads, so their old
 copies keep running until the tab is reloaded too. Reloading both every time is
 the habit that saves the confusion.
 
+The Firefox manifest sets its own `content_security_policy`. Without one, Firefox
+turns every `http` request of a Manifest V3 extension into `https`, and a
+MeshDepot that only speaks `http` on the home network cannot be reached. In its
+place the extension itself insists on `https` for every address outside this
+computer and the home network (`needsHttps` in `compat.js`).
+
 One difference worth knowing at setup: Firefox treats host permissions in a
 Manifest V3 extension as optional and asks separately, which is what the "Site
 access" card on the extension's page is for. Chrome grants them at install, so
@@ -97,15 +103,20 @@ that card is usually green from the start.
    arrive as one design.
 
 A platform lists everything the designer uploaded - the models, and beside them a
-brochure or a photo. The server keeps the printable ones (`stl`, `3mf`, `obj`,
-`step`, `stp`) and drops the rest, the same rule MeshDepot's own Thingiverse
-importer follows, so both ways of importing a design produce the same thing. When
-nothing looks printable the whole list is kept, so an unusually named design
-still arrives.
+PDF with instructions or a photo. The server keeps the printable ones (`stl`,
+`3mf`, `obj`, `step`, `stp`) and the PDFs, and drops the rest. When nothing looks
+printable the whole list is kept, so an unusually named design still arrives.
 
 The rule is applied twice, and the second time is the one that matters for
 Printables: its download is a single archive whose contents are only known once
-it has been opened - and it carries a generated PDF beside the models.
+it has been opened. It also carries a summary PDF that Printables generates. That
+one is dropped: the server asks Printables for the sizes of the PDFs the designer
+uploaded, and once all of those are found, any other PDF goes. If one is missing or
+Printables does not answer, all of them stay.
+
+MakerWorld keeps guides, parts lists and other files apart from the print profiles,
+so a download never contains them. They are public, and the server fetches them
+itself into the folders `Guides`, `BOM` and `Other files`.
 
 An archive is unpacked on the server, so a Printables or Thingiverse download
 becomes the files it contains rather than one archive in the library. A `.3mf` is
@@ -155,6 +166,12 @@ back from `page.js` is therefore copied into this side first.
 Catching the download is the platform-independent half, and it is the half that
 matters: `downloads.onCreated` reports whatever the visitor started, on any site.
 Only *reading* the design differs between platforms.
+
+It also reports downloads that have nothing to do with the import, and no browser
+says which tab a download came from. The extension takes one only while the
+import is still waiting, and only when the page it was started from is on the
+platform of that import. If that page is not named, the tab of the import has to
+be in front. Everything else is left to the browser.
 
 ## Why it works this way
 

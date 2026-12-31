@@ -151,3 +151,28 @@ func TestUserSurvivesUnknownUser(t *testing.T) {
 		t.Fatalf("a notification was created for an unknown user: %d", count)
 	}
 }
+
+// Once per crossing, to administrators only, and again after there was room.
+func TestServerStorageWarnsOncePerCrossing(t *testing.T) {
+	database, memberID := newTestDatabase(t)
+	result, failure := database.Exec("INSERT INTO users (email, hash, name, state, admin, public_id) VALUES ('admin@example.org', 'x', 'root', 'active', 1, ?)", publicid.New())
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	id, _ := result.LastInsertId()
+	database.Exec("DELETE FROM users WHERE admin = 1 AND id NOT IN (?, ?)", memberID, id)
+
+	for _, step := range []struct {
+		free int64
+		want int
+	}{{50, 0}, {20, 1}, {10, 1}, {22, 1}, {15, 1}, {40, 1}, {20, 2}, {0, 2}} {
+		ServerStorageNearlyFull(database, step.free, 100)
+		if got := countNotifications(t, database, int(id)); got != step.want {
+			t.Fatalf("with %d%% free the administrator has %d notifications, want %d", step.free, got, step.want)
+		}
+	}
+	ServerStorageNearlyFull(database, 0, 0)
+	if got := countNotifications(t, database, memberID); got != 0 {
+		t.Fatalf("a member got %d notifications", got)
+	}
+}

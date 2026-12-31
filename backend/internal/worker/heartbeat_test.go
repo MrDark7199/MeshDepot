@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -25,7 +26,7 @@ func waitFor(t *testing.T, what string, condition func() bool) {
 // really there, so Start has to announce it.
 func TestQueueWorkerRegistersItsHeartbeat(t *testing.T) {
 	heartbeats := health.New()
-	queueWorker := NewQueueWorker(newTestDB(t), func(Job) (int, error) { return 0, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(newTestDB(t), func(context.Context, Job) (int, error) { return 0, nil }, func(string) int { return 0 })
 	queueWorker.Heartbeat = heartbeats
 	stop := make(chan struct{})
 
@@ -50,7 +51,7 @@ func TestQueueWorkerIsBusyWhileAJobRuns(t *testing.T) {
 	inJob := make(chan struct{})
 	release := make(chan struct{})
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		close(inJob)
 		<-release
 		return 42, nil
@@ -89,7 +90,7 @@ func TestPlatformsDownloadInParallel(t *testing.T) {
 	releaseThingiverse := make(chan struct{})
 	printablesDone := make(chan struct{})
 
-	queueWorker := NewQueueWorker(database, func(job Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(_ context.Context, job Job) (int, error) {
 		switch job.Platform {
 		case "thingiverse":
 			close(thingiverseInJob)
@@ -123,7 +124,7 @@ func TestPlatformsDownloadInParallel(t *testing.T) {
 func TestQueueWorkerWithoutHeartbeat(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "printables")
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 42, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 42, nil }, func(string) int { return 0 })
 
 	queueWorker.RunOnce()
 

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"testing"
@@ -17,7 +18,7 @@ type stubDownloader struct {
 	seen   platforms.Credentials
 }
 
-func (stub *stubDownloader) Download(string, platforms.Owner, func(step, label string, current, total int)) (platforms.Result, error) {
+func (stub *stubDownloader) Download(context.Context, string, platforms.Owner, func(step, label string, current, total int)) (platforms.Result, error) {
 	return platforms.Result{}, nil
 }
 

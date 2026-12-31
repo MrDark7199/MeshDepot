@@ -112,6 +112,7 @@ func TestFoldersDeleteKeepsTheFiles(t *testing.T) {
 	archive := zipArchive(t, map[string][]byte{
 		"Teile/klein/wuerfel.stl": stlBytes,
 		"Teile/kugel.stl":         stlBytesAlternate,
+		"liesmich.stl":            []byte("solid r\nendsolid r\n"),
 	})
 	version := testHarness.uploadVersion(designID, "1.0", "", map[string][]byte{"teile.zip": archive}).data(t)
 	versionID := coerce.Int(version["id"])
@@ -127,7 +128,7 @@ func TestFoldersDeleteKeepsTheFiles(t *testing.T) {
 	if !paths["kugel.stl"] || !paths["klein/wuerfel.stl"] {
 		t.Fatalf("the files are at %v", paths)
 	}
-	if count := testHarness.count("SELECT COUNT(*) FROM design_file_entries WHERE design_file_id = ?", versionID); count != 2 {
+	if count := testHarness.count("SELECT COUNT(*) FROM design_file_entries WHERE design_file_id = ?", versionID); count != 3 {
 		t.Fatalf("%d files are left", count)
 	}
 }

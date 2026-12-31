@@ -2,10 +2,12 @@ package platforms
 
 // Printables downloader. Models come from the GraphQL API, which needs a Prusa
 // bearer token obtained through the OAuth2 authorization-code flow with PKCE
-// (autoLogin, pure HTTP). The files themselves are loaded via Tor.
+// (autoLogin, pure HTTP). The files themselves are loaded via
+// Tor where it runs.
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -18,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -44,24 +45,24 @@ var printablesGraphQL = "https://api.printables.com/graphql/"
 // the error the user sees cannot say what Printables actually answered. They
 // are errors, also when a later route worked, so the default LOG_LEVEL=error
 // shows every refusal.
-func (printables Printables) graphQL(body string, headers map[string]string) []byte {
-	response, _ := printables.graphQLWithStatus(body, headers)
+func (printables Printables) graphQL(ctx context.Context, body string, headers map[string]string) []byte {
+	response, _ := printables.graphQLWithStatus(ctx, body, headers)
 	return response
 }
 
 // graphQLWithStatus is graphQL that also returns the status of the answer it
 // hands back, so a caller can tell a refused token (401) from a missing model.
-func (printables Printables) graphQLWithStatus(body string, headers map[string]string) ([]byte, int) {
-	response, status := directPost(printablesGraphQL, body, headers)
+func (printables Printables) graphQLWithStatus(ctx context.Context, body string, headers map[string]string) ([]byte, int) {
+	response, status := directPost(ctx, printablesGraphQL, body, headers)
 	if usableGraphQLAnswer(response, status) {
 		return response, status
 	}
 	logx.Errorf("%s", describeUnusableGraphQLAnswer("direct", body, headers, response, status))
-	for attempt := 1; attempt <= 2 && printables.Tor != nil; attempt++ {
+	for attempt := 1; attempt <= 2 && printables.Tor != nil && ctx.Err() == nil; attempt++ {
 		if failure := printables.Tor.NewCircuit(); failure != nil {
 			logx.Warnf("[tor] new circuit failed, the old one stays: %v", failure)
 		}
-		torResponse, torStatus := printables.torPost(printablesGraphQL, body, headers)
+		torResponse, torStatus := printables.torPost(ctx, printablesGraphQL, body, headers)
 		if usableGraphQLAnswer(torResponse, torStatus) {
 			return torResponse, torStatus
 		}
@@ -136,6 +137,9 @@ type printablesModel struct {
 		Name string `json:"name"`
 	} `json:"tags"`
 	Stls []printablesFile `json:"stls"`
+	// Slas and Gcodes are finished print files, for resin and filament printers.
+	Slas   []printablesFile `json:"slas"`
+	Gcodes []printablesFile `json:"gcodes"`
 	// OtherFiles are the documents beside the parts, mostly PDF instructions.
 	OtherFiles []printablesFile `json:"otherFiles"`
 	// Price is set on a model sold one by one, Premium on one that belongs to a
@@ -149,6 +153,26 @@ type printablesFile struct {
 	ID     json.Number `json:"id"`
 	Name   string      `json:"name"`
 	Folder string      `json:"folder"`
+}
+
+// printablesListedFile is a file with the name Printables has for its list.
+type printablesListedFile struct {
+	printablesFile
+	fileType string
+}
+
+// allFiles lists what the page shows under "Files", the parts first.
+func (model printablesModel) allFiles() []printablesListedFile {
+	var all []printablesListedFile
+	for _, list := range []struct {
+		fileType string
+		files    []printablesFile
+	}{{"stl", model.Stls}, {"sla", model.Slas}, {"gcode", model.Gcodes}, {"other", model.OtherFiles}} {
+		for _, file := range list.files {
+			all = append(all, printablesListedFile{file, list.fileType})
+		}
+	}
+	return all
 }
 
 // paidButNotBought says nothing about access on its own: a club member and the
@@ -169,12 +193,12 @@ type printablesModelAnswer struct {
 // away is renewed once through renewLogin. When that brings no working token,
 // the model is asked for without one, which is all a public model needs; the
 // token then leaves headers too, so the file downloads that follow go without it.
-func (printables Printables) fetchModel(modelID string, userID int, headers map[string]string, renewLogin func() string) (*printablesModel, error) {
-	query := fmt.Sprintf("{ print(id: %s) { name description price premium purchaseDate user { publicUsername } images { filePath } tags { name } stls { id name fileSize folder } otherFiles { id name fileSize folder } } }", modelID)
+func (printables Printables) fetchModel(ctx context.Context, modelID string, userID int, headers map[string]string, renewLogin func() string) (*printablesModel, error) {
+	query := fmt.Sprintf("{ print(id: %s) { name description price premium purchaseDate user { publicUsername } images { filePath } tags { name } stls { id name fileSize folder } slas { id name fileSize folder } gcodes { id name fileSize folder } otherFiles { id name fileSize folder } } }", modelID)
 	body, _ := json.Marshal(map[string]string{"query": query})
 	ask := func() (printablesModelAnswer, []byte, int, error) {
 		var answer printablesModelAnswer
-		response, status := printables.graphQLWithStatus(string(body), headers)
+		response, status := printables.graphQLWithStatus(ctx, string(body), headers)
 		parseFailure := json.Unmarshal(response, &answer)
 		return answer, response, status, parseFailure
 	}
@@ -228,7 +252,7 @@ func (printables Printables) fetchModel(modelID string, userID int, headers map[
 // downloadLink asks for the link of one file. refusal is the reason Printables
 // gave for handing out none, and "" when it gave no usable answer at all.
 // fileType is the name Printables has for the list the file is in.
-func (printables Printables) downloadLink(modelID, fileID, fileType string, headers map[string]string) (link, refusal string) {
+func (printables Printables) downloadLink(ctx context.Context, modelID, fileID, fileType string, headers map[string]string) (link, refusal string) {
 	mutation := fmt.Sprintf(`mutation{getDownloadLink(printId:"%s",id:"%s",fileType:%s,source:model_detail){ok errors{field messages} output{files{id link} link}}}`, modelID, fileID, fileType)
 	body, _ := json.Marshal(map[string]string{"query": mutation})
 	var answer struct {
@@ -243,7 +267,7 @@ func (printables Printables) downloadLink(modelID, fileID, fileType string, head
 			} `json:"getDownloadLink"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(printables.graphQL(string(body), headers), &answer)
+	_ = json.Unmarshal(printables.graphQL(ctx, string(body), headers), &answer)
 	var reasons []string
 	for _, reported := range answer.Data.GetDownloadLink.Errors {
 		reasons = append(reasons, reported.Messages...)
@@ -263,7 +287,7 @@ func lockedModelError(modelID string, headers map[string]string) error {
 		"for your account: it was not bought, or the subscription is not active.", modelID)
 }
 
-func (printables Printables) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
+func (printables Printables) Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
 	// The numeric id is only for credentials; every path comes from owner.Layout.
 	userID := owner.ID
 	if progress == nil {
@@ -290,7 +314,7 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 
 	// - Step 1: metadata + file lists --------------------
 	progress("fetching_metadata", "", 0, 0)
-	print, failure := printables.fetchModel(modelID, userID, baseHeaders, func() string {
+	print, failure := printables.fetchModel(ctx, modelID, userID, baseHeaders, func() string {
 		return printables.Deps.forceLogin(userID, "printables")
 	})
 	if failure != nil {
@@ -309,12 +333,12 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 		}
 	}
 
-	tempDir, failure := makeTempDir(owner.Layout)
+	tempDir, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return Result{}, failure
 	}
 
-	// - Step 2: per file a getDownloadLink mutation, then download via Tor ---
+	// - Step 2: per file a getDownloadLink mutation, then the download ---
 	downloadHeaders := map[string]string{
 		"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
 		"Referer":    "https://www.printables.com/model/" + modelID,
@@ -322,16 +346,14 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 	var files []DownloadedFile
 	var missing []string
 	linksGiven := 0
-	total := len(print.Stls) + len(print.OtherFiles)
-	for index, listed := range slices.Concat(print.Stls, print.OtherFiles) {
-		fileType := "stl"
-		if index >= len(print.Stls) {
-			fileType = "other"
-			// Instructions alone are not the design. On a resync they would even
-			// replace the parts already stored.
-			if len(files) == 0 {
-				break
-			}
+	listedFiles := print.allFiles()
+	total := len(listedFiles)
+	for index, listed := range listedFiles {
+		// Without the parts the rest is not the design, and on a resync it would even
+		// replace the parts already stored. A model that has no parts to offer is
+		// complete with its print files, but never with instructions alone.
+		if len(files) == 0 && (listed.fileType == "other" || listed.fileType != "stl" && len(print.Stls) > 0) {
+			break
 		}
 		fileID := listed.ID.String()
 		if fileID == "" {
@@ -340,23 +362,23 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 		filename := listed.Name
 		if filename == "" {
 			filename = fmt.Sprintf("file_%d", len(files))
-			if fileType == "stl" {
+			if listed.fileType == "stl" {
 				filename += ".stl"
 			}
 		}
 		folder := strings.TrimSpace(listed.Folder)
 
-		safeName := sanitizeRelName(filename)
+		safeName := sanitizeRel(filename)
 		safeFolder := ""
 		if folder != "" {
-			safeFolder = sanitizeRelName(folder)
+			safeFolder = sanitizeRel(folder)
 		}
 		relativePath := safeName
 		if safeFolder != "" {
 			relativePath = safeFolder + "/" + safeName
 		}
 
-		downloadURL, refusal := printables.downloadLink(modelID, fileID, fileType, baseHeaders)
+		downloadURL, refusal := printables.downloadLink(ctx, modelID, fileID, listed.fileType, baseHeaders)
 		if downloadURL == "" {
 			logx.Errorf("[printables] model %s: no download link for file %s, reason: %s", modelID, fileID, refusal)
 			// The lock is on the model, not on one file: with the first refusal the
@@ -378,17 +400,9 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 			subDirectory = filepath.Join(tempDir, safeFolder)
 			_ = os.MkdirAll(subDirectory, 0o775)
 		}
-		tempPath := filepath.Join(subDirectory, safeName)
+		tempPath := freeTempPath(subDirectory, filepath.Base(safeName))
 
-		// The CDN blocks direct IPs - up to three times via Tor with a route change.
-		stored := false
-		for attempt := 1; attempt <= 3; attempt++ {
-			if printables.torDownloadFileTo(downloadURL, tempPath, downloadHeaders) {
-				stored = true
-				break
-			}
-		}
-		if !stored {
+		if !printables.torOrDirectDownloadFileTo(ctx, downloadURL, tempPath, downloadHeaders) {
 			missing = append(missing, relativePath)
 			continue
 		}
@@ -396,12 +410,12 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 	}
 
 	if len(files) == 0 {
-		message := fmt.Sprintf("%d STL(s) found but none could be downloaded.", len(print.Stls))
-		if len(print.Stls) == 0 {
-			message = "No STL files found in model metadata."
+		message := fmt.Sprintf("%d file(s) found but none could be downloaded.", total)
+		if total == len(print.OtherFiles) {
+			message = "No model or print files found in model metadata."
 		}
 		return Result{}, FilesError("error.printables_no_files:Downloaded 0 files from Printables model %s. "+
-			"The model may be private/paid (login required), have no downloadable STL files, or the API has changed. %s", modelID, message)
+			"The model may be private/paid (login required), have no downloadable model files, or the API has changed. %s", modelID, message)
 	}
 
 	// - Step 3: images -----------------------------
@@ -412,7 +426,7 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 		}
 	}
 	progress("downloading_images", "", 0, len(imageURLs))
-	allImages := downloadAllImages(owner.Layout, imageURLs, progress)
+	allImages := downloadAllImages(ctx, owner.Layout, imageURLs, progress)
 	var coverPath string
 	if len(allImages) > 0 {
 		coverPath = allImages[0]
@@ -586,7 +600,7 @@ func printablesLogin(email, password, totpSecret string) (token, reason string) 
 		"code_verifier": {verifier},
 		"redirect_uri":  {redirectURI},
 	}.Encode()
-	tokenRaw, _ := directPost(prusaAccount+"/o/token/", tokenForm, map[string]string{
+	tokenRaw, _ := directPost(context.Background(), prusaAccount+"/o/token/", tokenForm, map[string]string{
 		"User-Agent": printablesUserAgent, "Content-Type": "application/x-www-form-urlencoded",
 	})
 	var tokenResponse struct {
@@ -598,24 +612,6 @@ func printablesLogin(email, password, totpSecret string) (token, reason string) 
 		return "", printablesLoginUnavailable
 	}
 	return tokenResponse.AccessToken, ""
-}
-
-// relativeNamePattern matches what is stripped from file and folder names.
-var relativeNamePattern = regexp.MustCompile(`[^\w\-./() ]`)
-
-// sanitizeRelName cleans a name from the platform API and drops empty, "." and
-// ".." segments, so a crafted name cannot escape the download directory through
-// filepath.Join. "" when nothing safe remains.
-func sanitizeRelName(value string) string {
-	value = strings.ReplaceAll(value, "\\", "/")
-	var parts []string
-	for _, segment := range strings.Split(value, "/") {
-		if segment == "" || segment == "." || segment == ".." {
-			continue
-		}
-		parts = append(parts, relativeNamePattern.ReplaceAllString(segment, "_"))
-	}
-	return strings.Join(parts, "/")
 }
 
 func noRedirectClient() *http.Client {

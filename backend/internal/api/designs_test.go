@@ -218,6 +218,38 @@ func TestDesignsIndexIncludesSharedDesigns(t *testing.T) {
 	}
 }
 
+func TestDesignsIndexFiltersSharedDesignsAsWell(t *testing.T) {
+	testHarness := newHarness(t)
+	testHarness.insertDesign(testHarness.userID, "Eigene Vase")
+	testHarness.insertDesign(testHarness.userID, "Eigener Haken")
+	vase := testHarness.insertDesign(testHarness.adminID, "Geteilte Vase")
+	hook := testHarness.insertDesign(testHarness.adminID, "Geteilter Haken")
+	testHarness.insertDesign(testHarness.adminID, "Vase nur für mich")
+	testHarness.shareDesign(vase, testHarness.adminID, testHarness.userID)
+	testHarness.shareDesign(hook, testHarness.adminID, testHarness.userID)
+	testHarness.insertRow("UPDATE designs SET source_platform = 'printables' WHERE id = ?", vase)
+	tag := testHarness.insertTag(testHarness.adminID, "Deko", "manual")
+	testHarness.insertRow("INSERT INTO design_tags (design_id, tag_id) VALUES (?, ?)", vase, tag)
+	field := testHarness.insertRow("INSERT INTO custom_fields (user_id, name, field_type) VALUES (?, 'Farbe', 'text')", testHarness.userID)
+
+	for query, expected := range map[string]int{
+		"?search=vase":                             2,
+		"?search=vase&shared_only=1":               1,
+		"?platform=printables":                     1,
+		"?platform=printables&shared_only=1":       1,
+		"?platform=thangs":                         0,
+		fmt.Sprintf("?tag_ids=%d", tag):            1,
+		fmt.Sprintf("?tag_ids=%d&search=hak", tag): 0,
+		fmt.Sprintf("?cf_%d=rot", field):           0,
+		"?shared_only=1":                           2,
+		"":                                         4,
+	} {
+		if rows, total := testHarness.indexItems(query); total != expected || len(rows) != expected {
+			t.Errorf("%q returned %d of %d designs, expected %d: %v", query, len(rows), total, expected, names(rows))
+		}
+	}
+}
+
 func TestDesignsIndexWithSharedOnlyLeavesOutOwnDesigns(t *testing.T) {
 	testHarness := newHarness(t)
 	testHarness.insertDesign(testHarness.userID, "Eigen")

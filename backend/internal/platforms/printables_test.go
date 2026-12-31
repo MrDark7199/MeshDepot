@@ -2,6 +2,7 @@ package platforms
 
 import (
 	"bytes"
+	"context"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -32,15 +33,17 @@ func TestModelIDExtraction(t *testing.T) {
 	}
 }
 
-func TestSanitizeRelName(t *testing.T) {
+func TestSanitizeRel(t *testing.T) {
 	cases := map[string]string{
 		"Body (v2).stl":      "Body (v2).stl",
 		"parts/left arm.3mf": "parts/left arm.3mf",
 		"weird*name?.stl":    "weird_name_.stl",
+		"Füße/größer.stl":    "Füße/größer.stl",
+		"部件/左.stl":           "部件/左.stl",
 	}
 	for in, want := range cases {
-		if got := sanitizeRelName(in); got != want {
-			t.Errorf("sanitizeRelName(%q) = %q, want %q", in, got, want)
+		if got := sanitizeRel(in); got != want {
+			t.Errorf("sanitizeRel(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -75,8 +78,8 @@ func TestAbsLocation(t *testing.T) {
 }
 
 func TestTokenExpired(t *testing.T) {
-	past := time.Now().Add(-time.Hour).Format("2006-01-02 15:04:05")
-	future := time.Now().Add(time.Hour).Format("2006-01-02 15:04:05")
+	past := time.Now().UTC().Add(-time.Hour).Format("2006-01-02 15:04:05")
+	future := time.Now().UTC().Add(time.Hour).Format("2006-01-02 15:04:05")
 	if !tokenExpired(past) {
 		t.Error("past timestamp should be expired")
 	}
@@ -169,7 +172,7 @@ func TestTurnedAwayLoginFallsBackToNoLoginForPublicModels(t *testing.T) {
 	defer stop()
 
 	headers := map[string]string{"Authorization": "Bearer expired"}
-	model, failure := Printables{}.fetchModel("1", 3, headers, func() string { return "" })
+	model, failure := Printables{}.fetchModel(context.Background(), "1", 3, headers, func() string { return "" })
 	if failure != nil || model == nil || model.Name != "Lamp" {
 		t.Fatalf("expected the public model without a login, got %v, %v", model, failure)
 	}
@@ -185,7 +188,7 @@ func TestTurnedAwayLoginOnAPrivateModelPointsAtTheSettings(t *testing.T) {
 	_, stop := printablesStandIn(t, false)
 	defer stop()
 
-	_, failure := Printables{}.fetchModel("1", 3, map[string]string{"Authorization": "Bearer expired"}, func() string { return "" })
+	_, failure := Printables{}.fetchModel(context.Background(), "1", 3, map[string]string{"Authorization": "Bearer expired"}, func() string { return "" })
 	if failure == nil || !strings.HasPrefix(failure.Error(), "error.printables_auth_failed:") {
 		t.Fatalf("expected the login error, got %v", failure)
 	}
@@ -196,7 +199,7 @@ func TestRenewedLoginIsUsedBeforeGoingWithoutOne(t *testing.T) {
 	defer stop()
 
 	headers := map[string]string{"Authorization": "Bearer expired"}
-	model, failure := Printables{}.fetchModel("1", 3, headers, func() string { return "fresh" })
+	model, failure := Printables{}.fetchModel(context.Background(), "1", 3, headers, func() string { return "fresh" })
 	if failure != nil || model == nil {
 		t.Fatalf("expected the model with the renewed token, got %v", failure)
 	}
@@ -209,7 +212,7 @@ func TestMissingModelWithAWorkingLoginIsNotAskedForAgain(t *testing.T) {
 	seen, stop := printablesStandIn(t, false)
 	defer stop()
 
-	_, failure := Printables{}.fetchModel("1", 3, map[string]string{"Authorization": "Bearer valid"}, func() string { return "" })
+	_, failure := Printables{}.fetchModel(context.Background(), "1", 3, map[string]string{"Authorization": "Bearer valid"}, func() string { return "" })
 	if failure == nil || strings.HasPrefix(failure.Error(), "error.printables_auth_failed:") {
 		t.Fatalf("expected the plain no-data error, got %v", failure)
 	}

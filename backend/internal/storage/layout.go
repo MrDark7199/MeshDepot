@@ -22,6 +22,7 @@
 package storage
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -105,6 +106,15 @@ type UserLayout struct {
 
 func (user UserLayout) Root() string {
 	return filepath.Join(user.root, "user", user.publicID)
+}
+
+// Remove deletes everything the account stored. Without a proper id Root would
+// be the directory of all accounts, so that is refused.
+func (user UserLayout) Remove() error {
+	if user.publicID == "" || user.publicID == "." || user.publicID == ".." || strings.ContainsAny(user.publicID, `/\`) {
+		return fmt.Errorf("%q is not the directory of an account", user.publicID)
+	}
+	return os.RemoveAll(user.Root())
 }
 
 func (user UserLayout) PublicID() string {

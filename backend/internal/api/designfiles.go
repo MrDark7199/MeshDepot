@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"math"
 	"meshdepot/internal/coerce"
@@ -36,6 +37,10 @@ type storedFile struct {
 	filename, blobPath, fileHash, blobHash, relativePath string
 	size                                                 int64
 	gcodeMeta                                            string
+	// isNew: the content was not in the store before.
+	isNew bool
+	// published is the file this upload added to its version, for discardStored.
+	published string
 }
 
 // maxVersionNumber bounds a version number: it ends up in path names and is
@@ -132,6 +137,9 @@ func (server *Server) FilesStore(responseWriter http.ResponseWriter, request *ht
 	if _, ok := server.requireOwnedDesign(responseWriter, designID, currentUserID); !ok {
 		return
 	}
+	if !server.requireStorage(responseWriter, currentUserID) {
+		return
+	}
 	limitRequestBody(responseWriter, request, maxModelUpload)
 	if failure := request.ParseMultipartForm(64 << 20); failure != nil {
 		uploadError(responseWriter, failure, "error.file_required")
@@ -159,9 +167,15 @@ func (server *Server) FilesStore(responseWriter http.ResponseWriter, request *ht
 	notes := strings.TrimSpace(request.FormValue("notes"))
 
 	user := server.userLayout(request)
-	stored, total := server.storeUploads(headers, user)
-	if len(stored) == 0 {
-		httpx.Error(responseWriter, http.StatusInternalServerError, "error.internal")
+	stored, total, failure := server.storeUploads(headers, user)
+	committed := false
+	defer func() {
+		if !committed {
+			discardStored(stored)
+		}
+	}()
+	if failure != nil {
+		storeError(responseWriter, failure)
 		return
 	}
 
@@ -213,6 +227,7 @@ func (server *Server) FilesStore(responseWriter http.ResponseWriter, request *ht
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.internal")
 		return
 	}
+	committed = true
 
 	saved["duplicate_warnings"] = warnings
 	httpx.SuccessStatus(responseWriter, http.StatusCreated, saved, "File uploaded")
@@ -238,6 +253,9 @@ func (server *Server) FilesAddEntries(responseWriter http.ResponseWriter, reques
 	if !ok {
 		return
 	}
+	if !server.requireStorage(responseWriter, currentUserID) {
+		return
+	}
 	limitRequestBody(responseWriter, request, maxModelUpload)
 	if failure := request.ParseMultipartForm(64 << 20); failure != nil {
 		uploadError(responseWriter, failure, "error.file_required")
@@ -250,7 +268,7 @@ func (server *Server) FilesAddEntries(responseWriter http.ResponseWriter, reques
 	}
 	// Where the files should land. Empty means the version's own root, which is
 	// what every upload did before folders existed.
-	folder, validFolder := cleanFolderPath(request.FormValue("folder"))
+	folder, validFolder := server.folderPath(fileID, request.FormValue("folder"))
 	if !validFolder {
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
 		return
@@ -268,9 +286,15 @@ func (server *Server) FilesAddEntries(responseWriter http.ResponseWriter, reques
 		existingPaths[strings.ToLower(path)] = true
 	}
 
-	stored, total := server.storeUploads(headers, server.userLayout(request))
-	if len(stored) == 0 {
-		httpx.Error(responseWriter, http.StatusInternalServerError, "error.internal")
+	stored, total, failure := server.storeUploads(headers, server.userLayout(request))
+	committed := false
+	defer func() {
+		if !committed {
+			discardStored(stored)
+		}
+	}()
+	if failure != nil {
+		storeError(responseWriter, failure)
 		return
 	}
 	// A collision with a file already in the version leaves the version unchanged.
@@ -326,36 +350,64 @@ func (server *Server) FilesAddEntries(responseWriter http.ResponseWriter, reques
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.internal")
 		return
 	}
+	committed = true
 	decodeEntryMeta(entries)
 	saved["entries"] = entries
 	saved["duplicate_warnings"] = warnings
 	httpx.SuccessStatus(responseWriter, http.StatusCreated, saved, "Files added")
 }
 
-// storeUploads places the uploaded files in the blob store, extracting a ZIP and
-// parsing G-code metadata. Returns the entries and the total size.
-func (server *Server) storeUploads(headers []*multipart.FileHeader, user storage.UserLayout) ([]storedFile, int64) {
+// storeUploads places the uploaded files in the blob store, unpacking a ZIP.
+// All of them or an error: a file left out would go unnoticed. Files of one name
+// are numbered. What was stored is returned with an error too, for discardStored.
+func (server *Server) storeUploads(headers []*multipart.FileHeader, user storage.UserLayout) ([]storedFile, int64, error) {
 	var stored []storedFile
 	var total int64
+	taken := map[string]bool{}
+	budget := platforms.NewArchiveBudget()
 	for _, fileHeader := range headers {
 		file, failure := fileHeader.Open()
 		if failure != nil {
-			continue
+			return stored, 0, failure
 		}
-		switch {
-		case strings.EqualFold(filepath.Ext(fileHeader.Filename), ".zip"):
-			extracted, subtotal := server.extractZip(file, fileHeader.Size, user)
-			stored = append(stored, extracted...)
-			total += subtotal
-		default:
-			if info, storeFailure := blobstore.StoreReader(user, file); storeFailure == nil {
-				stored = append(stored, storedFile{filename: fileHeader.Filename, blobPath: info.Path, size: info.SizeBytes, fileHash: platforms.ContentHash(info.Path, info.Hash), blobHash: info.Hash, relativePath: fileHeader.Filename, gcodeMeta: printmeta.ExtractFileJSON(fileHeader.Filename, info.Path)})
-				total += info.SizeBytes
-			}
+		store := func() ([]storedFile, error) { return server.storeUpload(file, fileHeader.Filename, user, taken) }
+		if strings.EqualFold(filepath.Ext(fileHeader.Filename), ".zip") {
+			store = func() ([]storedFile, error) { return server.unpackUpload(file, fileHeader, user, taken, budget) }
 		}
+		items, failure := store()
 		file.Close()
+		stored = append(stored, items...)
+		if failure != nil {
+			return stored, 0, failure
+		}
+		for _, item := range items {
+			total += item.size
+		}
 	}
-	return stored, total
+	return stored, total, nil
+}
+
+// discardStored drops the content of an upload that came to nothing: no version
+// lists it, so it would take up space nobody sees. Content that was there before
+// stays.
+func discardStored(stored []storedFile) {
+	for _, item := range stored {
+		blobPath := ""
+		if item.isNew {
+			blobPath = item.blobPath
+		}
+		_ = blobstore.Unlink(blobPath, item.published)
+	}
+}
+
+// storeError answers for storeUploads.
+func storeError(responseWriter http.ResponseWriter, failure error) {
+	if errors.Is(failure, platforms.ErrArchiveTooLarge) {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, failure.Error())
+		return
+	}
+	logx.Errorf("[api] storing an upload failed: %v", failure)
+	httpx.Error(responseWriter, http.StatusInternalServerError, "error.internal")
 }
 
 // insertEntries writes the file entries of a version and collects duplicate
@@ -366,10 +418,15 @@ func (server *Server) storeUploads(headers []*multipart.FileHeader, user storage
 // failed insert is returned so the caller can roll the version back.
 func (server *Server) insertEntries(querier dbutil.Querier, versionID, designID, currentUserID int, versionDir string, stored []storedFile) ([]map[string]any, error) {
 	warnings := []map[string]any{}
-	for _, storedItem := range stored {
+	for index, storedItem := range stored {
 		// The blob carries the content, the version directory the structure: published
 		// as a hard link, so the version stays a directory of real files.
 		published := filepath.Join(versionDir, sanitizeUploadPath(storedItem.relativePath, storedItem.filename))
+		// Noted before the attempt, and only where nothing was: a file the version
+		// already has is not this upload's to take back.
+		if !fileExists(published) {
+			stored[index].published = published
+		}
 		if failure := blobstore.Link(storedItem.blobPath, published); failure != nil {
 			return nil, failure
 		}
@@ -402,77 +459,73 @@ func (server *Server) insertEntries(querier dbutil.Querier, versionID, designID,
 	return warnings, nil
 }
 
-// extractZip unpacks a ZIP, stores each file as a blob and removes a common
-// top-level folder. On error the ZIP itself is stored as a blob.
-func (server *Server) extractZip(readerAt io.ReaderAt, size int64, user storage.UserLayout) ([]storedFile, int64) {
-	zipReader, failure := zip.NewReader(readerAt, size)
+// unpackUpload stores the files of an uploaded ZIP. One that cannot be read
+// completely is stored as the ZIP it is; one over the bounds is refused, so
+// nobody believes everything had arrived.
+func (server *Server) unpackUpload(file multipart.File, fileHeader *multipart.FileHeader, user storage.UserLayout, taken map[string]bool, budget *platforms.ArchiveBudget) ([]storedFile, error) {
+	reader, failure := zip.NewReader(file, fileHeader.Size)
 	if failure != nil {
-		if reader, ok := readerAt.(io.Reader); ok {
-			if info, storeFailure := blobstore.StoreReader(user, reader); storeFailure == nil {
-				return []storedFile{{filename: "upload.zip", blobPath: info.Path, size: info.SizeBytes, fileHash: platforms.ContentHash(info.Path, info.Hash), blobHash: info.Hash, relativePath: "upload.zip"}}, info.SizeBytes
-			}
-		}
-		return nil, 0
+		return server.storeUpload(file, fileHeader.Filename, user, taken)
 	}
-	var names []string
-	for _, zipFile := range zipReader.File {
-		if !strings.HasSuffix(zipFile.Name, "/") {
-			names = append(names, zipFile.Name)
-		}
+	if failure := storage.MkdirAll(user.Temp()); failure != nil {
+		return nil, failure
 	}
-	topFolder := ""
-	if len(names) > 0 && strings.Contains(names[0], "/") {
-		candidate := strings.SplitN(names[0], "/", 2)[0]
-		all := true
-		for _, entryName := range names {
-			if !strings.HasPrefix(entryName, candidate+"/") {
-				all = false
-				break
-			}
-		}
-		if all {
-			topFolder = candidate + "/"
-		}
+	directory, failure := os.MkdirTemp(user.Temp(), "upload_")
+	if failure != nil {
+		return nil, failure
 	}
+	defer os.RemoveAll(directory)
 
-	var stored []storedFile
-	var total int64
-	for _, zipFile := range zipReader.File {
-		if strings.HasSuffix(zipFile.Name, "/") {
-			continue
-		}
-		basename := path.Base(zipFile.Name)
-		if basename == "" || strings.HasPrefix(basename, ".") {
-			continue
-		}
-		relativePath := zipFile.Name
-		if topFolder != "" {
-			relativePath = strings.TrimPrefix(relativePath, topFolder)
-		}
-		relativePath = strings.TrimLeft(strings.ReplaceAll(strings.ReplaceAll(relativePath, "../", ""), "..\\", ""), "/")
-		// Declared size first: an entry may expand to far more than the archive itself,
-		// and the upload limit only bounds the compressed bytes. The LimitReader then
-		// bounds a lying header too.
-		if zipFile.UncompressedSize64 > maxZipEntryBytes {
-			continue
-		}
-		readCloser, failure := zipFile.Open()
-		if failure != nil {
-			continue
-		}
-		data, failure := io.ReadAll(io.LimitReader(readCloser, maxZipEntryBytes))
-		readCloser.Close()
-		if failure != nil {
-			continue
-		}
-		info, failure := blobstore.StoreBytes(user, data)
-		if failure != nil {
-			continue
-		}
-		total += info.SizeBytes
-		stored = append(stored, storedFile{filename: basename, blobPath: info.Path, size: info.SizeBytes, fileHash: platforms.ContentHash(info.Path, info.Hash), blobHash: info.Hash, relativePath: relativePath, gcodeMeta: printmeta.ExtractBytesJSON(basename, data)})
+	unpacked, failure := platforms.UnpackVersion(reader, directory, taken, budget)
+	if errors.Is(failure, platforms.ErrArchiveTooLarge) {
+		return nil, failure
 	}
-	return stored, total
+	if failure != nil || len(unpacked) == 0 {
+		logx.Warnf("[api] uploaded archive is kept as it is: %v", failure)
+		if _, failure := file.Seek(0, io.SeekStart); failure != nil {
+			return nil, failure
+		}
+		return server.storeUpload(file, fileHeader.Filename, user, taken)
+	}
+	var stored []storedFile
+	for _, entry := range unpacked {
+		source, failure := os.Open(entry.TempPath)
+		if failure != nil {
+			return stored, failure
+		}
+		item, failure := storeAs(source, entry.Name, user)
+		source.Close()
+		if failure != nil {
+			return stored, failure
+		}
+		stored = append(stored, item)
+	}
+	return stored, nil
+}
+
+func (server *Server) storeUpload(file io.Reader, name string, user storage.UserLayout, taken map[string]bool) ([]storedFile, error) {
+	name = platforms.UniqueName(name, taken)
+	taken[strings.ToLower(name)] = true
+	item, failure := storeAs(file, name, user)
+	if failure != nil {
+		return nil, failure
+	}
+	return []storedFile{item}, nil
+}
+
+// storeAs puts content into the blob store under a path relative to the version.
+func storeAs(content io.Reader, relativePath string, user storage.UserLayout) (storedFile, error) {
+	info, failure := blobstore.StoreReader(user, content)
+	if failure != nil {
+		return storedFile{}, failure
+	}
+	filename := path.Base(relativePath)
+	return storedFile{
+		filename: filename, relativePath: relativePath,
+		blobPath: info.Path, blobHash: info.Hash, size: info.SizeBytes, isNew: info.IsNew,
+		fileHash:  platforms.ContentHash(info.Path, info.Hash),
+		gcodeMeta: printmeta.ExtractFileJSON(filename, info.Path),
+	}, nil
 }
 
 // FilesDestroy deletes a version, keeping the blobs, and promotes the newest

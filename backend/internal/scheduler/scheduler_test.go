@@ -214,3 +214,56 @@ func TestAutoSyncLeavesAPausedPlatformAlone(t *testing.T) {
 		t.Fatalf("the check went to %q, marked automatic=%d", platform, automatic)
 	}
 }
+
+// A whole batch of designs on a held-up platform, all of them due longest.
+func TestAutoSyncReachesPastAPausedPlatform(t *testing.T) {
+	database := newDB(t)
+	for range autoSyncBatch + 5 {
+		database.Exec("INSERT INTO designs (user_id, public_id, name, source_url, source_platform) VALUES (1,?,'Helm','https://makerworld.com/m/1','makerworld')", publicid.New())
+	}
+	insertSyncable(t, database, 1, "Halter", 60)
+	queuestate.SetPaused(database, "makerworld", true)
+
+	New(database, nil).autoSyncEnqueue()
+
+	if names := queuedDesignNames(t, database); len(names) != 1 || names[0] != "Halter" {
+		t.Fatalf("the queue holds %v", names)
+	}
+}
+
+// What such a check finds could not be stored, so it is not worth a request.
+func TestAutoSyncLeavesMembersOverTheirLimitAlone(t *testing.T) {
+	database := newDB(t)
+	insertSyncable(t, database, 1, "Halter", 60)
+	database.Exec("UPDATE users SET storage_quota_bytes = 10 WHERE id = 1")
+	database.Exec("INSERT INTO design_files (design_id, filename, path, size_bytes) VALUES (1, 'a', 'a', 10)")
+
+	New(database, nil).autoSyncEnqueue()
+	if names := queuedDesignNames(t, database); len(names) != 0 {
+		t.Fatalf("the queue holds %v", names)
+	}
+
+	database.Exec("UPDATE users SET storage_quota_bytes = 11 WHERE id = 1")
+	New(database, nil).autoSyncEnqueue()
+	if names := queuedDesignNames(t, database); len(names) != 1 {
+		t.Fatalf("with room left the queue holds %v", names)
+	}
+}
+
+// A design with files missing does not wait a week, but is not tried daily for
+// ever either.
+func TestAutoSyncCompletesDesignsSoon(t *testing.T) {
+	database := newDB(t)
+	insertSyncable(t, database, 1, "Frisch", 2)
+	insertSyncable(t, database, 1, "Alt", 2)
+	insertSyncable(t, database, 1, "Ganz", 2)
+	insertSyncable(t, database, 1, "Eben", 0)
+	database.Exec("UPDATE designs SET missing_files = '[\"a\"]', missing_since = datetime('now', '-2 days') WHERE name IN ('Frisch', 'Eben')")
+	database.Exec("UPDATE designs SET missing_files = '[\"a\"]', missing_since = datetime('now', '-9 days') WHERE name = 'Alt'")
+
+	New(database, nil).autoSyncEnqueue()
+
+	if names := queuedDesignNames(t, database); len(names) != 1 || names[0] != "Frisch" {
+		t.Fatalf("the queue holds %v", names)
+	}
+}

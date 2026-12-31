@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -10,7 +11,7 @@ import (
 
 func runLocked(t *testing.T, database *sql.DB, key string) {
 	t.Helper()
-	NewQueueWorker(database, func(Job) (int, error) {
+	NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		return 0, platforms.FilesError("%s:Printables says no.", key)
 	}, func(string) int { return 0 }).RunOnce()
 }
@@ -64,7 +65,7 @@ func TestLockIsReportedAgainAfterItWasLifted(t *testing.T) {
 	enqueueUpdate(t, database, 7, "printables", true)
 	runLocked(t, database, platforms.PrintablesRequiresPurchase)
 	enqueueUpdate(t, database, 7, "printables", true)
-	NewQueueWorker(database, func(Job) (int, error) { return 7, nil }, func(string) int { return 0 }).RunOnce()
+	NewQueueWorker(database, func(context.Context, Job) (int, error) { return 7, nil }, func(string) int { return 0 }).RunOnce()
 	enqueueUpdate(t, database, 7, "printables", true)
 	runLocked(t, database, platforms.PrintablesRequiresPurchase)
 	if count := countNotifications(t, database, "sync_update"); count != 2 {
@@ -81,7 +82,7 @@ func TestUnpaidImportAndOrdinaryUpdateFailureStillFail(t *testing.T) {
 	}
 
 	update := enqueueUpdate(t, database, 7, "printables", false)
-	NewQueueWorker(database, func(Job) (int, error) {
+	NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		return 0, errors.New("error.printables_no_files:nothing")
 	}, func(string) int { return 0 }).RunOnce()
 	if status, _, _ := statusOf(t, database, update); status != "failed" {

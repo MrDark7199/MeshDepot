@@ -19,7 +19,6 @@ import (
 	"meshdepot/internal/httpx"
 	"meshdepot/internal/notify"
 	"meshdepot/internal/platforms"
-	"meshdepot/internal/quota"
 	"meshdepot/internal/translate"
 
 	"meshdepot/internal/logx"
@@ -110,14 +109,8 @@ func (server *Server) BrowserImport(responseWriter http.ResponseWriter, request 
 		return
 	}
 
-	// Before anything is fetched, as the download queue does it. A quota that
-	// could not be read is not a quota of zero: refuse for now rather than let
-	// the import past a limit nobody could check.
-	if usage := quota.Of(server.DB, currentUserID); usage.Unknown {
-		httpx.Error(responseWriter, http.StatusServiceUnavailable, "error.storage_check_failed")
-		return
-	} else if usage.Exceeded() {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.storage_quota_exceeded")
+	// Before anything is fetched, as the download queue does it.
+	if !server.requireStorage(responseWriter, currentUserID) {
 		return
 	}
 
@@ -200,11 +193,7 @@ func (server *Server) BrowserImportUpload(responseWriter http.ResponseWriter, re
 		return
 	}
 
-	if usage := quota.Of(server.DB, currentUserID); usage.Unknown {
-		httpx.Error(responseWriter, http.StatusServiceUnavailable, "error.storage_check_failed")
-		return
-	} else if usage.Exceeded() {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.storage_quota_exceeded")
+	if !server.requireStorage(responseWriter, currentUserID) {
 		return
 	}
 

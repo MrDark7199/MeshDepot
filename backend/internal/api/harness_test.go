@@ -53,6 +53,10 @@ func newHarness(t *testing.T) *harness {
 	// refuses. Lifted for the duration; the guard has its own test.
 	platforms.AllowPrivateDownloadsForTest = true
 	t.Cleanup(func() { platforms.AllowPrivateDownloadsForTest = false })
+	// No test asks MakerWorld itself.
+	liveDesignAPI := platforms.MakerWorldDesignAPI
+	platforms.MakerWorldDesignAPI = "http://127.0.0.1:1/"
+	t.Cleanup(func() { platforms.MakerWorldDesignAPI = liveDesignAPI })
 
 	database, failure := db.Open(filepath.Join(directory, "meshdepot.db"))
 	if failure != nil {

@@ -224,12 +224,13 @@ export function Dialog(props: { title: string; onClose?: () => void; alert?: boo
   )
 }
 
-/** A yes/no question before something that costs or cannot be undone. */
-export function ConfirmDialog(props: { title: string; body: string; confirmLabel: string; danger?: boolean; busy?: boolean; onCancel: () => void; onConfirm: () => void }) {
+/** A yes/no question before something that costs or cannot be undone. Children, such as a tick, go below the text. */
+export function ConfirmDialog(props: { title: string; body: string; confirmLabel: string; danger?: boolean; busy?: boolean; onCancel: () => void; onConfirm: () => void; children?: JSX.Element }) {
   const { translate } = useI18n()
   return (
     <Dialog alert title={props.title} onClose={props.onCancel}>
       <p class="md-settings-dialog-text">{props.body}</p>
+      {props.children}
       <div class="md-dialog-actions">
         <button class="md-btn" onClick={props.onCancel}>{translate('btn_cancel')}</button>
         <button class={`md-btn ${props.danger ? 'danger' : 'primary'}`} disabled={props.busy} onClick={props.onConfirm}>{props.confirmLabel}</button>

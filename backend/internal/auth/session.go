@@ -29,7 +29,16 @@ type sessionData struct {
 	userID     int
 	expires    time.Time
 	persistent bool
+	// sso: signed in through the provider, whose part a second factor is.
+	sso     bool
+	created time.Time
 }
+
+// freshSession is how long a sign-in counts as proof that its owner is still
+// the one at the keyboard.
+const freshSession = 10 * time.Minute
+
+func (session sessionData) fresh() bool { return time.Since(session.created) < freshSession }
 
 // SessionManager stores sessions in SQLite and so survives restarts, with an
 // in-memory map as a cache in front.
@@ -56,19 +65,37 @@ func newID() string {
 // StartForUser persists a fresh session and sets the cookie. remember=true is a
 // long-lived session, otherwise a browser session cookie.
 func (manager *SessionManager) StartForUser(responseWriter http.ResponseWriter, userID int, remember bool) {
+	manager.start(responseWriter, userID, remember, false)
+}
+
+// StartAfterSSO is StartForUser for a sign-in the provider vouched for.
+func (manager *SessionManager) StartAfterSSO(responseWriter http.ResponseWriter, userID int, remember bool) {
+	manager.start(responseWriter, userID, remember, true)
+}
+
+// Renew ends every session of a user and issues a new one on this response,
+// which stays what the current one was: signed in by itself or by the provider.
+func (manager *SessionManager) Renew(responseWriter http.ResponseWriter, request *http.Request, userID int) {
+	current, _ := manager.lookup(request)
+	manager.DeleteAllForUser(userID)
+	manager.start(responseWriter, userID, false, current.sso)
+}
+
+func (manager *SessionManager) start(responseWriter http.ResponseWriter, userID int, remember, sso bool) {
 	id := newID()
 	lifetime := lifetimeTemporary
 	if remember {
 		lifetime = lifetimePersistent
 	}
-	expiresAt := time.Now().Add(lifetime)
+	now := time.Now()
+	expiresAt := now.Add(lifetime)
 
 	manager.mutex.Lock()
-	manager.sessions[id] = sessionData{userID: userID, expires: expiresAt, persistent: remember}
+	manager.sessions[id] = sessionData{userID: userID, expires: expiresAt, persistent: remember, sso: sso, created: now}
 	manager.mutex.Unlock()
 	dbutil.ExecLogged(manager.db,
-		"INSERT INTO sessions (id, user_id, persistent, expires_at) VALUES (?, ?, ?, ?)",
-		id, userID, boolInt(remember), formatDBTime(expiresAt),
+		"INSERT INTO sessions (id, user_id, persistent, expires_at, sso, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+		id, userID, boolInt(remember), formatDBTime(expiresAt), boolInt(sso), formatDBTime(now),
 	)
 
 	cookie := &http.Cookie{
@@ -86,11 +113,17 @@ func (manager *SessionManager) StartForUser(responseWriter http.ResponseWriter, 
 	http.SetCookie(responseWriter, cookie)
 }
 
-// UserID reloads from the DB on a cache miss, after a restart for instance.
+// UserID returns the account a request is signed in to.
 func (manager *SessionManager) UserID(request *http.Request) (int, bool) {
+	session, ok := manager.lookup(request)
+	return session.userID, ok
+}
+
+// lookup reloads from the DB on a cache miss, after a restart for instance.
+func (manager *SessionManager) lookup(request *http.Request) (sessionData, bool) {
 	cookie, failure := request.Cookie(sessionCookie)
 	if failure != nil {
-		return 0, false
+		return sessionData{}, false
 	}
 	id := cookie.Value
 
@@ -100,7 +133,7 @@ func (manager *SessionManager) UserID(request *http.Request) (int, bool) {
 	if !ok {
 		session, ok = manager.loadFromDB(id)
 		if !ok {
-			return 0, false
+			return sessionData{}, false
 		}
 		manager.mutex.Lock()
 		manager.sessions[id] = session
@@ -109,7 +142,7 @@ func (manager *SessionManager) UserID(request *http.Request) (int, bool) {
 
 	if time.Now().After(session.expires) {
 		manager.remove(id)
-		return 0, false
+		return sessionData{}, false
 	}
 
 	// Sliding renewal - write the DB only on meaningful progress.
@@ -125,22 +158,24 @@ func (manager *SessionManager) UserID(request *http.Request) (int, bool) {
 		manager.mutex.Unlock()
 		dbutil.ExecLogged(manager.db, "UPDATE sessions SET expires_at=? WHERE id=?", formatDBTime(newExpiry), id)
 	}
-	return session.userID, true
+	return session, true
 }
 
 func (manager *SessionManager) loadFromDB(id string) (sessionData, bool) {
-	var userID, persistent int
-	var expiresRaw string
+	var userID, persistent, sso int
+	var expiresRaw, createdRaw string
 	if failure := manager.db.QueryRow(
-		"SELECT user_id, persistent, expires_at FROM sessions WHERE id=?", id,
-	).Scan(&userID, &persistent, &expiresRaw); failure != nil {
+		"SELECT user_id, persistent, expires_at, sso, created_at FROM sessions WHERE id=?", id,
+	).Scan(&userID, &persistent, &expiresRaw, &sso, &createdRaw); failure != nil {
 		return sessionData{}, false
 	}
 	expiresAt, ok := parseDBTime(expiresRaw)
 	if !ok {
 		return sessionData{}, false
 	}
-	return sessionData{userID: userID, expires: expiresAt, persistent: persistent == 1}, true
+	// Unreadable leaves the zero time, which counts as long ago.
+	created, _ := parseDBTime(createdRaw)
+	return sessionData{userID: userID, expires: expiresAt, persistent: persistent == 1, sso: sso == 1, created: created}, true
 }
 
 func (manager *SessionManager) remove(id string) {

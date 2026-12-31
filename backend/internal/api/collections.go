@@ -171,6 +171,7 @@ func (server *Server) CollectionDesigns(responseWriter http.ResponseWriter, requ
 		LEFT JOIN users owner_u ON owner_u.id = ds_check.owner_user_id`+translationJoin+`
 		WHERE d.user_id = ? OR ds_check.shared_with_user_id = ?
 		ORDER BY d.name ASC`, currentUserID, id, currentUserID, currentUserID, currentUserID)
+	withoutOwnerNotes(rows, currentUserID)
 	httpx.Success(responseWriter, rows)
 }
 

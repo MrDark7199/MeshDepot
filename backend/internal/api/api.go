@@ -24,6 +24,8 @@ type Server struct {
 	Cfg      config.Config
 	Registry platforms.Registry
 	Deps     platforms.Deps // for the library sync (Tor/browser/…)
+	// CancelJob stops a queue job in progress. Wired by main.go; nil in tests.
+	CancelJob func(jobID int)
 	// Health holds the heartbeats of the background loops. main.go hands the same
 	// registry to the workers and the scheduler; one nobody feeds makes AdminHealth
 	// report the loops as not running, which is the truth.
@@ -36,6 +38,9 @@ type Server struct {
 	// syncsInFlight holds one entry per running library sync, keyed "userID|platform"
 	// - see triggerLibrarySync.
 	syncsInFlight sync.Map
+	// forgottenSyncs keeps the last sync of accounts deleted within the cooldown -
+	// see forgottenSync.
+	forgottenSyncs sync.Map
 }
 
 func New(db *sql.DB, authService *auth.Auth, cryptoHelper *crypto.Crypto, configuration config.Config, registry platforms.Registry, dependencies platforms.Deps) *Server {

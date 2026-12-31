@@ -8,6 +8,7 @@ package platforms
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"meshdepot/internal/coerce"
@@ -50,7 +51,7 @@ const (
 
 type MyMiniFactory struct{ Deps }
 
-func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
+func (myMiniFactory MyMiniFactory) Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
 	// The numeric id is only for credentials; every path comes from owner.Layout.
 	userID := owner.ID
 	if progress == nil {
@@ -75,7 +76,7 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 
 	progress("fetching_metadata", "", 0, 0)
 	apiURL := "https://www.myminifactory.com/api/v2/objects/" + objectID + "?key=" + url.QueryEscape(apiKey)
-	raw, status := directGet(apiURL, map[string]string{
+	raw, status := directGet(ctx, apiURL, map[string]string{
 		"Accept":     "application/json",
 		"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
 	})
@@ -180,27 +181,32 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 	// without it try directly.
 	var resolved map[string]string
 	if myMiniFactory.Cfg.PlaywrightURL != "" {
-		resolved = resolveMyMiniFactoryURLs(myMiniFactory.Cfg.PlaywrightURL, downloadURLs)
+		resolved = resolveMyMiniFactoryURLs(ctx, myMiniFactory.Cfg.PlaywrightURL, downloadURLs)
 		if onlyMyMiniFactoryLogins(resolved) {
 			return Result{}, FilesError(MyMiniFactoryRequiresPurchase + ":This MyMiniFactory object is a paid model, and " +
 				"MyMiniFactory does not hand it out for an API key. If you bought it, import it with the browser extension.")
 		}
 	}
 
-	tempDir, failure := makeTempDir(owner.Layout)
+	tempDir, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return Result{}, failure
 	}
 
 	var files []DownloadedFile
+	var missing []string
+	missingArchive := false
+	skip := func(fileName string) {
+		missing = append(missing, fileName)
+		missingArchive = missingArchive || strings.EqualFold(filepath.Ext(fileName), ".zip")
+	}
+	usedNames := map[string]bool{}
+	budget := NewArchiveBudget()
 	total := len(fileList)
 	progress("downloading_files", "", 0, total)
 	for index, fileEntry := range fileList {
 		progress("downloading_files", "", index+1, total)
 		downloadURL := downloadURLs[index]
-		if downloadURL == "" {
-			continue
-		}
 		fileName := coerce.Text(fileEntry["filename"])
 		if fileName == "" {
 			fileName = coerce.Text(fileEntry["name"])
@@ -208,43 +214,42 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 		if fileName == "" {
 			fileName = fmt.Sprintf("file_%d.stl", len(files))
 		}
+		if downloadURL == "" {
+			skip(fileName)
+			continue
+		}
 
 		// With the sidecar only the CF-free S3 URL is loaded.
 		fetchURL := downloadURL
 		if myMiniFactory.Cfg.PlaywrightURL != "" {
 			resolvedS3URL := resolved[downloadURL]
 			if resolvedS3URL == "" {
-				continue // CF resolve failed → skip this file
+				skip(fileName) // CF resolve failed
+				continue
 			}
 			fetchURL = resolvedS3URL
 		}
 
 		extension := strings.ToLower(strings.TrimPrefix(filepath.Ext(fileName), "."))
 		rawFilePath := filepath.Join(tempDir, fmt.Sprintf("mmf_raw_%d.%s", index, extension))
-		size, code := streamDownload(fetchURL, rawFilePath, map[string]string{"User-Agent": userAgent})
+		size, code := streamDownload(ctx, fetchURL, rawFilePath, map[string]string{"User-Agent": userAgent})
 
 		if code != 200 || size < minValidFileBytes {
 			_ = os.Remove(rawFilePath)
+			skip(fileName)
 			continue
 		}
 
 		magic := readMagic(rawFilePath, 4)
 		if strings.HasPrefix(string(magic), "<!") {
 			_ = os.Remove(rawFilePath)
+			skip(fileName)
 			continue
 		}
-		isZipArchive := string(magic) == "PK\x03\x04"
-
-		if extension == "zip" || isZipArchive {
+		if string(magic) == "PK\x03\x04" {
 			progress("extracting_files", "", 0, 0)
-			files = append(files, extractZipFile(tempDir, rawFilePath)...)
-			_ = os.Remove(rawFilePath)
-		} else {
-			destination := filepath.Join(tempDir, sanitizeFileName(fileName))
-			if os.Rename(rawFilePath, destination) == nil {
-				files = append(files, DownloadedFile{TempPath: destination, Name: fileName})
-			}
 		}
+		files = append(files, unpackIfArchive(tempDir, rawFilePath, fileName, usedNames, budget)...)
 	}
 
 	if len(files) == 0 {
@@ -253,21 +258,23 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 	}
 
 	progress("downloading_images", "", 0, len(imageURLs))
-	allImages := downloadAllImages(owner.Layout, imageURLs, progress)
+	allImages := downloadAllImages(ctx, owner.Layout, imageURLs, progress)
 	var coverPath string
 	if len(allImages) > 0 {
 		coverPath = allImages[0]
 	}
 
 	return Result{
-		Name:        name,
-		Description: normalizeMyMiniFactoryDescription(data.Desc),
-		Author:      author,
-		SourceID:    objectID,
-		CoverPath:   coverPath,
-		AllImages:   allImages,
-		Tags:        tags,
-		Files:       files,
+		Name:           name,
+		Description:    normalizeMyMiniFactoryDescription(data.Desc),
+		Author:         author,
+		SourceID:       objectID,
+		CoverPath:      coverPath,
+		AllImages:      allImages,
+		Tags:           tags,
+		Files:          files,
+		Missing:        missing,
+		MissingArchive: missingArchive,
 	}, nil
 }
 
@@ -278,7 +285,7 @@ func (myMiniFactory MyMiniFactory) ValidateReason(credentials Credentials) strin
 	if apiKey == "" {
 		return "error.myminifactory_invalid_api_key"
 	}
-	_, status := directGet("https://www.myminifactory.com/api/v2/search?q=test&per_page=1&key="+url.QueryEscape(apiKey), map[string]string{
+	_, status := directGet(context.Background(), "https://www.myminifactory.com/api/v2/search?q=test&per_page=1&key="+url.QueryEscape(apiKey), map[string]string{
 		"Accept":     "application/json",
 		"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
 	})
@@ -305,7 +312,7 @@ func onlyMyMiniFactoryLogins(resolved map[string]string) bool {
 // resolveMyMiniFactoryURLs maps each CF-gated /download URL to its presigned S3
 // URL through the sidecar, which passes Cloudflare and reads the 302 Location.
 // Partly or entirely empty on errors; the caller skips unresolved files.
-func resolveMyMiniFactoryURLs(playwrightURL string, urls []string) map[string]string {
+func resolveMyMiniFactoryURLs(ctx context.Context, playwrightURL string, urls []string) map[string]string {
 	resolvedURLs := map[string]string{}
 	var clean []string
 	for _, candidate := range urls {
@@ -318,7 +325,7 @@ func resolveMyMiniFactoryURLs(playwrightURL string, urls []string) map[string]st
 	}
 	requestBody, _ := json.Marshal(map[string]any{"urls": clean})
 	endpoint := strings.TrimRight(playwrightURL, "/") + "/resolve/myminifactory"
-	request, failure := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(requestBody))
+	request, failure := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBody))
 	if failure != nil {
 		return resolvedURLs
 	}

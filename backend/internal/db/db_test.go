@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"meshdepot/internal/publicid"
-
-	"golang.org/x/crypto/bcrypt"
 )
 
 func newTestDatabase(t *testing.T) *sql.DB {
@@ -112,13 +110,9 @@ func TestInitSchemaSeedsTheDefaultAdmin(t *testing.T) {
 	if state != "active" || admin != 1 {
 		t.Fatalf("the seed account is not an active admin: %s/%d", state, admin)
 	}
-	// The credentials are public knowledge, so the account has to be replaced on
-	// first use.
-	if mustChange != 1 {
-		t.Fatal("must_change_password is not set on the seed account")
-	}
-	if failure := bcrypt.CompareHashAndPassword([]byte(hash), []byte("admin")); failure != nil {
-		t.Fatalf("the seed password is not 'admin': %v", failure)
+	// Nobody signs in to it before it has a name and a password of somebody's own.
+	if hash != UnclaimedHash || mustChange != 0 {
+		t.Fatalf("the seed account has the hash %q, must_change_password %d", hash, mustChange)
 	}
 }
 

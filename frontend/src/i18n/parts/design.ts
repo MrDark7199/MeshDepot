@@ -87,7 +87,10 @@ export const en = {
   dsgn_check_updates: 'Check for updates',
   dsgn_upload_version: 'Upload version',
   dsgn_upload_version_title: 'Upload a new version',
-  dsgn_no_prints: 'No sliced file in this version. Print settings are read from g-code and resin files.',
+  dsgn_no_prints: 'No print settings in this version. They are read from g-code and resin files and from 3MF projects.',
+  dsgn_missing_file: 'One file could not be loaded:',
+  dsgn_missing_files: '{count} files could not be loaded:',
+  dsgn_missing_more: '{names} and {count} more',
   dsgn_optional: 'Optional',
   dsgn_updating: 'Checking for updates',
 }
@@ -180,7 +183,10 @@ export const de: typeof en = {
   dsgn_check_updates: 'Nach Updates suchen',
   dsgn_upload_version: 'Version hochladen',
   dsgn_upload_version_title: 'Neue Version hochladen',
-  dsgn_no_prints: 'Keine geslicte Datei in dieser Version. Druckwerte werden aus G-Code- und Resin-Dateien gelesen.',
+  dsgn_no_prints: 'Keine Druckwerte in dieser Version. Sie werden aus G-Code- und Resin-Dateien und aus 3MF-Projekten gelesen.',
+  dsgn_missing_file: 'Eine Datei konnte nicht geladen werden:',
+  dsgn_missing_files: '{count} Dateien konnten nicht geladen werden:',
+  dsgn_missing_more: '{names} und {count} weitere',
   dsgn_optional: 'Optional',
   dsgn_updating: 'Sucht nach Updates',
 }

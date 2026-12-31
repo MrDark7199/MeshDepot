@@ -13,6 +13,7 @@ import (
 	"meshdepot/internal/coerce"
 	"meshdepot/internal/health"
 	"meshdepot/internal/scheduler"
+	"meshdepot/internal/storage"
 	"meshdepot/internal/version"
 )
 
@@ -255,6 +256,7 @@ func TestAdminUpdateKeepsTheLastAdmin(t *testing.T) {
 
 func TestAdminUpdateDemotesAnAdminWhenAnotherOneRemains(t *testing.T) {
 	testHarness := newHarness(t)
+	testHarness.createUser("second@example.org", "second administrator", true)
 
 	answer := testHarness.asAdmin(http.MethodPut,
 		fmt.Sprintf("/api/v1/admin/users/%s", testHarness.publicID(testHarness.adminID)), map[string]any{"admin": 0})
@@ -283,11 +285,46 @@ func TestAdminDeleteRemovesTheAccountAndItsSessions(t *testing.T) {
 	}
 }
 
+func TestAdminDeleteAsksForTheFilesSeparately(t *testing.T) {
+	for query, removed := range map[string]bool{"": false, "?delete_files=0": false, "?delete_files=1": true} {
+		testHarness := newHarness(t)
+		var cancelled []int
+		testHarness.server.CancelJob = func(jobID int) { cancelled = append(cancelled, jobID) }
+		running := testHarness.insertDownloadJob(testHarness.userID, "https://example.com/1", "running", "NULL")
+		testHarness.insertDownloadJob(testHarness.adminID, "https://example.com/2", "running", "NULL")
+		files, others := testHarness.userLayout(testHarness.userID), testHarness.userLayout(testHarness.adminID)
+		for _, layout := range []storage.UserLayout{files, others} {
+			if failure := storage.WriteFile(filepath.Join(layout.Version(1, "1.0"), "a.stl"), []byte("solid")); failure != nil {
+				t.Fatal(failure)
+			}
+		}
+
+		answer := testHarness.asAdmin(http.MethodDelete, "/api/v1/admin/users/"+files.PublicID()+query, nil)
+
+		if answer.status != http.StatusOK || answer.data(t)["files_deleted"] != removed {
+			t.Fatalf("%q answered %d: %s", query, answer.status, answer.rawBody)
+		}
+		if _, failure := os.Stat(files.Root()); os.IsNotExist(failure) != removed {
+			t.Errorf("%q: the files of the account: %v", query, failure)
+		}
+		if _, failure := os.Stat(filepath.Join(others.Version(1, "1.0"), "a.stl")); failure != nil {
+			t.Errorf("%q: another account lost its files: %v", query, failure)
+		}
+		if len(cancelled) != 1 || cancelled[0] != running {
+			t.Errorf("%q: jobs %v were stopped, want %d", query, cancelled, running)
+		}
+	}
+}
+
 func TestAdminDeleteKeepsTheLastAdmin(t *testing.T) {
 	testHarness := newHarness(t)
 	testHarness.soleAdmin(testHarness.adminID)
+	file := filepath.Join(testHarness.userLayout(testHarness.adminID).Version(1, "1.0"), "a.stl")
+	if failure := storage.WriteFile(file, []byte("solid")); failure != nil {
+		t.Fatal(failure)
+	}
 
-	answer := testHarness.asAdmin(http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%s", testHarness.publicID(testHarness.adminID)), nil)
+	answer := testHarness.asAdmin(http.MethodDelete, fmt.Sprintf("/api/v1/admin/users/%s?delete_files=1", testHarness.publicID(testHarness.adminID)), nil)
 
 	if answer.status != http.StatusConflict {
 		t.Fatalf("the deletion answered %d", answer.status)
@@ -297,6 +334,9 @@ func TestAdminDeleteKeepsTheLastAdmin(t *testing.T) {
 	}
 	if count := testHarness.count("SELECT COUNT(*) FROM users WHERE id = ?", testHarness.adminID); count != 1 {
 		t.Fatal("the last admin was deleted anyway")
+	}
+	if _, failure := os.Stat(file); failure != nil {
+		t.Fatalf("the files of the last admin: %v", failure)
 	}
 }
 

@@ -1,6 +1,7 @@
 package platforms
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -48,7 +49,7 @@ func downloadRefused(t *testing.T, modelFields string, withLogin bool) (key stri
 		}
 	}
 	owner := Owner{ID: 1, Layout: storage.New(t.TempDir()).User("member")}
-	_, failure = Printables{Deps{DB: database, Crypto: secrets}}.Download("https://www.printables.com/model/5", owner,
+	_, failure = Printables{Deps{DB: database, Crypto: secrets}}.Download(context.Background(), "https://www.printables.com/model/5", owner,
 		func(step, _ string, _, _ int) { steps = append(steps, step) })
 	if failure == nil {
 		t.Fatal("expected the download to fail")
@@ -93,7 +94,7 @@ func TestModelPrintablesNoLongerShowsIsUnavailable(t *testing.T) {
 	_, stop := printablesStandIn(t, false)
 	defer stop()
 
-	_, failure := Printables{}.fetchModel("1", 3, map[string]string{"Authorization": "Bearer valid"}, func() string { return "" })
+	_, failure := Printables{}.fetchModel(context.Background(), "1", 3, map[string]string{"Authorization": "Bearer valid"}, func() string { return "" })
 	if failure == nil || !SourceLocked(failure.Error()) {
 		t.Fatalf("expected the unavailable error, got %v", failure)
 	}

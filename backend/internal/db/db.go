@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strings"
 
-	"golang.org/x/crypto/bcrypt"
 	_ "modernc.org/sqlite" // CGO-free SQLite driver (driver name "sqlite").
 )
 
@@ -35,8 +34,14 @@ func Open(path string) (*sql.DB, error) {
 	return database, nil
 }
 
+// UnclaimedHash stands in place of a password hash on the administrator of a
+// fresh installation, until somebody has chosen its name and password. No
+// password matches it. Not empty: that is an account from single sign-on.
+const UnclaimedHash = "!"
+
 // InitSchema creates all tables idempotently and, on an empty DB, seeds a
-// default admin (admin/admin) that must pick a new password on first login.
+// administrator nobody can sign in to until the sign-in page has asked for its
+// name and password.
 func InitSchema(database *sql.DB) error {
 	if _, failure := database.Exec(schemaSQL); failure != nil {
 		return fmt.Errorf("apply schema: %w", failure)
@@ -47,15 +52,9 @@ func InitSchema(database *sql.DB) error {
 		return fmt.Errorf("count users: %w", failure)
 	}
 	if userCount == 0 {
-		hash, failure := bcrypt.GenerateFromPassword([]byte("admin"), bcrypt.DefaultCost)
-		if failure != nil {
-			return fmt.Errorf("hash default admin: %w", failure)
-		}
-		// The seed credentials are public knowledge, so the account is only usable
-		// long enough to replace them.
-		_, failure = database.Exec(
-			"INSERT INTO users (email, hash, name, state, admin, must_change_password, public_id) VALUES (NULL, ?, 'admin', 'active', 1, 1, ?)",
-			string(hash), publicid.New(),
+		_, failure := database.Exec(
+			"INSERT INTO users (email, hash, name, state, admin, public_id) VALUES (NULL, ?, 'admin', 'active', 1, ?)",
+			UnclaimedHash, publicid.New(),
 		)
 		if failure != nil {
 			return fmt.Errorf("seed default admin: %w", failure)
@@ -121,6 +120,12 @@ func migrate(database *sql.DB) {
 		// server as a whole and only concerns admins.
 		"ALTER TABLE notification_prefs ADD COLUMN user_storage_80 INTEGER NOT NULL DEFAULT 1",
 		"ALTER TABLE notification_prefs ADD COLUMN user_storage_80_email INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE users ADD COLUMN second_factor_after_sso INTEGER NOT NULL DEFAULT 0",
+		"ALTER TABLE sessions ADD COLUMN sso INTEGER NOT NULL DEFAULT 0",
+		// Empty for designs edited before: nobody wrote down which fields those were.
+		"ALTER TABLE designs ADD COLUMN edited_fields TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE designs ADD COLUMN missing_files TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE designs ADD COLUMN missing_since TEXT DEFAULT NULL",
 	}
 	// Its own table rather than a column on notifications: a member can have the
 	// e-mail switched on and the bell off, leaving no notifications row.

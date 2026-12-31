@@ -11,6 +11,7 @@ import type { Design, DesignFile, DesignFileEntry } from '../types'
 import { formatDate } from '../utils/datetime'
 import { displayAuthor, displayName } from '../utils/designText'
 import { formatBytes } from '../utils/format'
+import { leadingPrintMeta } from '../utils/printMeta'
 import { BulkButtons } from './BulkBar'
 import type { BulkProps } from './BulkBar'
 import { Badges, Cover, SyncBar } from './DesignParts'
@@ -106,7 +107,7 @@ function One(props: BulkProps & { design: Design; onDelete: () => void }) {
   const shown = () => photo() ?? props.design.cover_path
   const sliceable = () => entries().filter(entry => SLICER_FORMATS.includes(lowerExt(entry.filename)))
   const viewable = () => entries().find(entry => VIEWABLE.includes(lowerExt(entry.filename)))
-  const meta = () => entries().find(entry => entry.gcode_meta)?.gcode_meta
+  const meta = () => leadingPrintMeta(entries())
   const own = () => props.design.source_platform === 'manual' && !props.design.is_shared
   const author = () => own() ? translate('lib_your_upload') : displayAuthor(props.design, user()?.name)
   const platform = () => !own() && props.design.source_platform ? platformLabel(props.design.source_platform, translate) : ''

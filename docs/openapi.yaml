@@ -4,12 +4,13 @@ info:
   version: 1.0.0
   description: >
     REST API for MeshDepot - a self-hosted 3D design library manager.
-    All endpoints (except `/health`, `/auth/login`, `/auth/sso…`, `/auth/totp/verify`,
+    All endpoints (except `/health`, `/auth/login`, `/auth/setup`, `/auth/sso…`, `/auth/totp/verify`,
+    `/auth/passkeys/login…`, `/auth/second-factor…`,
     and `/users/{id}/avatar` GET) require an authenticated session cookie.
     Admin endpoints additionally require the session user to have admin privileges.
 
 servers:
-  - url: /api
+  - url: /api/v1
     description: Relative path (same origin as frontend)
 
 tags:
@@ -44,6 +45,35 @@ components:
         password_login:   { type: boolean, description: Whether members may still use a password. Administrators always may. }
         from_environment: { type: boolean, readOnly: true, description: The connection comes from OIDC_* variables and cannot be changed here }
         redirect_url:     { type: string, readOnly: true, description: To be registered at the provider }
+    SignInSecurity:
+      type: object
+      properties:
+        totp:     { type: boolean, default: true, description: Codes from an authenticator app }
+        passkeys: { type: boolean, default: true }
+        required: { type: boolean, default: false, description: Everyone who does not come through single sign-on needs a second factor }
+    RecoveryCodes:
+      type: object
+      properties:
+        recovery_codes: { type: array, items: { type: string, example: K7QM-2XVA-P4ND } }
+    OwnSecurity:
+      type: object
+      properties:
+        allowed:        { $ref: '#/components/schemas/SignInSecurity' }
+        totp_enabled:   { type: boolean }
+        passkeys:
+          type: array
+          items:
+            type: object
+            properties:
+              id:           { type: integer }
+              name:         { type: string }
+              address:      { type: string, description: The host name it works at }
+              created_at:   { type: string }
+              last_used_at: { type: string, nullable: true }
+        recovery_codes: { type: integer, description: How many are left }
+        after_sso:      { type: boolean }
+        has_password:   { type: boolean }
+        confirm_adding: { type: boolean, description: Whether adding a factor asks for the password }
     MailSettings:
       type: object
       properties:
@@ -68,6 +98,7 @@ components:
         language:    { type: string, example: de }
         avatar_url:  { type: string, nullable: true }
         totp_enabled: { type: boolean }
+        second_factor_setup_required: { type: boolean, description: Only from the sign-in and /auth/me. Until one is set up everything else answers 403. }
         custom_css:  { type: string, description: The account's own stylesheet, applied on login and on every load }
         date_format: { type: string, example: 'DD.MM.YYYY', description: "Notation for every date shown; '' follows the display language" }
 
@@ -231,11 +262,12 @@ components:
         checks:
           type: object
           properties:
-            database: { $ref: '#/components/schemas/HealthCheck' }
-            redis:    { $ref: '#/components/schemas/HealthCheck' }
-            storage:  { $ref: '#/components/schemas/HealthCheck' }
-            php:      { $ref: '#/components/schemas/HealthCheck' }
-            worker:   { $ref: '#/components/schemas/HealthCheck' }
+            storage:         { $ref: '#/components/schemas/HealthCheck' }
+            download_worker: { $ref: '#/components/schemas/HealthCheck' }
+            sync_worker:     { $ref: '#/components/schemas/HealthCheck' }
+            scheduler:       { $ref: '#/components/schemas/HealthCheck' }
+            tor:             { $ref: '#/components/schemas/HealthCheck' }
+            browser:         { $ref: '#/components/schemas/HealthCheck' }
 
     HealthCheck:
       type: object
@@ -272,7 +304,7 @@ components:
       type: apiKey
       in: cookie
       name: PHPSESSID
-      description: PHP session cookie set on login
+      description: Session cookie set on login. The name is a leftover from an earlier version.
 
 security:
   - sessionCookie: []
@@ -354,6 +386,7 @@ paths:
                     properties:
                       totp_required:  { type: boolean, example: true }
                       pending_token:  { type: string }
+                      methods:        { type: array, items: { type: string, enum: [passkey, totp] } }
         '401':
           description: Invalid credentials
           content:
@@ -365,6 +398,32 @@ paths:
             (error.password_login_disabled)
         '429':
           description: Too many failed attempts
+
+  /auth/setup:
+    post:
+      tags: [Auth]
+      summary: Name the administrator of a fresh installation
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, password]
+              properties:
+                name:     { type: string }
+                password: { type: string, minLength: 8 }
+                language: { type: string, enum: [en, de] }
+                remember: { type: boolean }
+      responses:
+        '200':
+          description: Signed in as the administrator
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '409':
+          description: Already done (error.setup_done), or the name is taken
 
   /auth/sso:
     get:
@@ -382,13 +441,15 @@ paths:
                   enabled:        { type: boolean }
                   name:           { type: string }
                   password_login: { type: boolean, description: false when only administrators may use a password }
+                  passkeys:       { type: boolean, description: Whether signing in with a passkey is offered }
+                  setup:          { type: boolean, description: true while the administrator has no name and password yet }
   /auth/sso/login:
     get:
       tags: [Auth]
       summary: Sign in through the provider
       description: >
         For the browser itself, not for an API call. The outcome comes back as
-        ?sso=session, ?sso=remember or ?sso_error=<key> on the start page.
+        ?sso=session, ?sso=remember, ?sso=second_factor or ?sso_error=<key> on the start page.
       security: []
       parameters:
         - { name: remember, in: query, schema: { type: string, enum: ['1'] }, description: Stay signed in }
@@ -483,6 +544,10 @@ paths:
       responses:
         '200':
           description: TOTP disabled
+        '409':
+          description: error.second_factor_last - one is required and this is the last
+        '422':
+          description: error.wrong_password
 
   /auth/logout:
     post:
@@ -504,6 +569,233 @@ paths:
               schema: { $ref: '#/components/schemas/User' }
         '401':
           $ref: '#/components/responses/Unauthorized'
+
+  /auth/security:
+    get:
+      tags: [Auth]
+      summary: The own second factors
+      responses:
+        '200':
+          description: What is set up and what is allowed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/OwnSecurity' }
+  /auth/recovery-codes:
+    post:
+      tags: [Auth]
+      summary: Replace the recovery codes
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, description: The current password }
+      responses:
+        '200':
+          description: The new codes, shown only this once
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecoveryCodes' }
+        '403':
+          description: error.sign_in_again - an account without a password has to have signed in within the last ten minutes
+        '422':
+          description: error.wrong_password
+        '409':
+          description: error.second_factor_none
+  /auth/after-sso:
+    put:
+      tags: [Auth]
+      summary: Whether the own second factor is asked for after single sign-on too
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled:  { type: boolean }
+                password: { type: string, description: Needed to switch it off }
+      responses:
+        '200':
+          description: Done
+        '403':
+          description: error.sign_in_again - an account without a password has to have signed in within the last ten minutes
+        '422':
+          description: error.wrong_password
+  /auth/passkeys/options:
+    post:
+      tags: [Auth]
+      summary: Start adding a passkey
+      description: >
+        Send the page's own Origin. Passkeys need https and a host name; on http they only work
+        on localhost.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, description: Needed once there is a second factor or the sign-in is older than ten minutes }
+      responses:
+        '200':
+          description: PublicKeyCredentialCreationOptions as JSON
+        '403':
+          description: error.sign_in_again - an account without a password has to have signed in within the last ten minutes
+        '422':
+          description: error.wrong_password
+        '409':
+          description: error.passkey_unavailable at this address, or error.passkey_limit
+  /auth/passkeys:
+    post:
+      tags: [Auth]
+      summary: Store the new passkey
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:       { type: string }
+                credential: { type: object, description: The browser's PublicKeyCredential with binary values as base64url }
+      responses:
+        '200':
+          description: Stored. The first second factor brings the recovery codes along.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecoveryCodes' }
+        '400':
+          description: error.passkey_failed or error.passkey_expired
+  /auth/passkeys/{id}/delete:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: integer } }
+    post:
+      tags: [Auth]
+      summary: Remove a passkey
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, description: The current password }
+      responses:
+        '200':
+          description: Done
+        '403':
+          description: error.sign_in_again - an account without a password has to have signed in within the last ten minutes
+        '422':
+          description: error.wrong_password
+        '409':
+          description: error.second_factor_last - one is required and this is the last
+  /auth/passkeys/login/options:
+    post:
+      tags: [Auth]
+      summary: Start signing in with nothing but a passkey
+      security: []
+      responses:
+        '200':
+          description: flow, to be sent back, and options (PublicKeyCredentialRequestOptions as JSON)
+  /auth/passkeys/login:
+    post:
+      tags: [Auth]
+      summary: Sign in with a passkey
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                flow:       { type: string }
+                remember:   { type: boolean }
+                credential: { type: object, description: The browser's PublicKeyCredential with binary values as base64url }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401':
+          description: error.passkey_failed or error.passkey_expired
+        '403':
+          description: The account is deactivated, or members have to use single sign-on
+  /auth/second-factor:
+    get:
+      tags: [Auth]
+      summary: Pick up the second step that single sign-on opened
+      description: >
+        Answers once, for the browser that comes back with ?sso=second_factor.
+      security: []
+      responses:
+        '200':
+          description: pending_token, methods and remember
+        '401':
+          description: error.totp_expired
+  /auth/second-factor/passkey/options:
+    post:
+      tags: [Auth]
+      summary: Ask for a passkey as the second factor
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pending_token: { type: string }
+      responses:
+        '200':
+          description: PublicKeyCredentialRequestOptions as JSON
+        '409':
+          description: error.passkey_other_address - the account's passkeys belong to another address
+  /auth/second-factor/passkey:
+    post:
+      tags: [Auth]
+      summary: Complete a sign-in with a passkey
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pending_token: { type: string }
+                remember:      { type: boolean }
+                credential:    { type: object, description: The browser's PublicKeyCredential with binary values as base64url }
+      responses:
+        '200':
+          description: Signed in
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401':
+          description: The answer is wrong, or the sign-in has expired (error.totp_expired)
+        '429':
+          description: Too many wrong answers for this account
+  /auth/second-factor/recovery:
+    post:
+      tags: [Auth]
+      summary: Complete a sign-in with a recovery code
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pending_token: { type: string }
+                remember:      { type: boolean }
+                code:          { type: string }
+      responses:
+        '200':
+          description: Signed in; the code is used up
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/User' }
+        '401':
+          description: The answer is wrong, or the sign-in has expired (error.totp_expired)
+        '429':
+          description: Too many wrong answers for this account
 
   # - Designs ---------------------------------
 
@@ -1476,6 +1768,87 @@ paths:
 
   # - Downloads --------------------------------
 
+  /imports/share/preview:
+    post:
+      tags: [Downloads]
+      summary: What is behind a share link of another MeshDepot
+      description: >
+        This server asks the other one, so the address must not lead into a
+        private network. Nothing is imported; that is done by queueing the link
+        with POST /download.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, example: 'https://depot.example.org/?share=0123456789abcdef0123456789abcdef' }
+      responses:
+        '200':
+          description: The design
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:             { type: string, description: The link as the queue names it }
+                  host:            { type: string }
+                  name:            { type: string }
+                  author:          { type: string }
+                  source_platform: { type: string }
+                  version:         { type: string }
+                  file_count:      { type: integer }
+                  size_bytes:      { type: integer }
+                  image_count:     { type: integer }
+                  has_description: { type: boolean }
+                  has_license:     { type: boolean }
+                  cover:           { type: string, description: 'A data: address, or empty' }
+                  existing:
+                    nullable: true
+                    description: The design from the same source that is in the library already
+                    type: object
+                    properties:
+                      id:   { type: string }
+                      name: { type: string }
+        '422':
+          description: No share link, not reachable, expired, or in a private network
+
+  /imports/package:
+    post:
+      tags: [Downloads]
+      summary: Import a design from a package
+      description: >
+        Takes the file from /public/share/{token}/package, up to 2 GiB. It is
+        stored during the request, not queued. A design from the same source
+        that is in the library already is left as it is.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '201':
+          description: Design imported
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:   { type: string }
+                  name: { type: string }
+        '409':
+          description: A design from the same source exists
+        '413':
+          description: The upload exceeded the size limit
+        '422':
+          description: Not a package, from a newer version, too large unpacked, or the storage limit is reached
+
   /imports/browser/upload:
     post:
       tags: [Downloads]
@@ -1692,6 +2065,7 @@ paths:
     post:
       tags: [Downloads]
       summary: Queue a URL for download and import
+      description: A page of a supported platform, or a share link of another MeshDepot.
       requestBody:
         required: true
         content:
@@ -1957,7 +2331,7 @@ paths:
         No session. An unknown, revoked or expired token is answered with 404 -
         all three look the same, so a caller cannot tell a design is there and
         wait for the next link. The payload is assembled field by field and
-        carries neither the owner's notes nor any identifier.
+        carries neither the owner's notes and tags nor any identifier.
       responses:
         '200':
           description: The shared design
@@ -1975,9 +2349,9 @@ paths:
                   category:        { type: string, nullable: true }
                   license:         { type: string, nullable: true }
                   version:         { type: string }
-                  tags:            { type: array, items: { type: object, properties: { name: { type: string }, color: { type: string } } } }
+                  source_id:       { type: string, nullable: true }
                   images:          { type: array, items: { type: object, properties: { path: { type: string } } } }
-                  files:           { type: array, items: { type: object, properties: { id: { type: integer }, filename: { type: string }, size_bytes: { type: integer } } } }
+                  files:           { type: array, items: { type: object, properties: { id: { type: integer }, filename: { type: string }, path: { type: string, description: With its folders }, size_bytes: { type: integer } } } }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /public/share/{token}/files/{entryId}:
@@ -2003,6 +2377,26 @@ paths:
       description: A version holding a single file is served as that file rather than as a one-entry ZIP.
       responses:
         '200': { description: ZIP (or the single file) }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  /public/share/{token}/package:
+    parameters:
+      - { name: token, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Public]
+      security: []
+      summary: Download the shared design as a package for another MeshDepot
+      description: >
+        A ZIP named <design>.meshdepot.zip with design.json, the files of the
+        current version under files/ and the pictures under images/. It holds
+        what the share page shows, so no tags, notes or rating.
+        /imports/package takes it in.
+      responses:
+        '200':
+          description: The package
+          content:
+            application/zip:
+              schema: { type: string, format: binary }
         '404': { $ref: '#/components/responses/NotFound' }
 
   /users/{id}/share-links:
@@ -2470,9 +2864,14 @@ paths:
     delete:
       tags: [Admin]
       summary: Delete user (blocked if last active admin)
+      parameters:
+        - name: delete_files
+          in: query
+          description: 1 also deletes everything the account stored on the disk. Otherwise the files stay in user/{id} of the data directory.
+          schema: { type: integer, enum: [0, 1] }
       responses:
         '200':
-          description: Deleted
+          description: Deleted. data.files_deleted tells whether the files are gone as well.
 
   /admin/users/{id}/reset-password:
     parameters:
@@ -2492,6 +2891,18 @@ paths:
       responses:
         '200':
           description: Password reset
+
+  /admin/users/{id}/second-factor:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      tags: [Admin]
+      summary: Remove a member's second factors and end their sessions
+      responses:
+        '200':
+          description: Done
+        '409':
+          description: error.second_factor_own_reset - not for the own account
 
   /admin/users/{id}/detail:
     parameters:
@@ -2564,6 +2975,33 @@ paths:
                   newer:   { type: boolean, description: latest is a later version than current }
                   url:     { type: string, description: Release page on GitHub }
 
+  /admin/sign-in-security:
+    get:
+      tags: [Admin]
+      summary: Which second factors are allowed and whether one is required
+      responses:
+        '200':
+          description: The rules
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignInSecurity' }
+    put:
+      tags: [Admin]
+      summary: Save the rules about second factors
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SignInSecurity' }
+      responses:
+        '200':
+          description: The saved rules
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignInSecurity' }
+        '409':
+          description: error.second_factor_passkeys_only - passkeys do not work at this address, so nobody could comply
+        '422':
+          description: error.second_factor_no_method
   /admin/sso:
     get:
       tags: [Admin]

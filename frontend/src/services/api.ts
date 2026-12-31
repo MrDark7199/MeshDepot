@@ -1,7 +1,7 @@
 import type {
-  Collection, CustomField, CustomFieldInput, Design, DesignFile, DesignShare, Filters, OwnSso,
-  PlatformAccount, QueueItem, QueueBlock, DesignID, ShareLink, SsoInfo, SsoSettings, SyncJob, SyncState, Tag,
-  UrlCheckResult, User, UserShareLink,
+  Collection, CustomField, CustomFieldInput, Design, DesignFile, DesignShare, Filters, OwnSecurity, OwnSso,
+  PlatformAccount, QueueItem, QueueBlock, DesignID, SecondStep, ShareLink, SignInSecurity, SsoInfo, SsoSettings, SyncJob, SyncState, Tag,
+  SharedPreview, UrlCheckResult, User, UserShareLink,
 } from '../types'
 
 const BASE = '/api/v1'
@@ -37,6 +37,7 @@ async function request<T = unknown>(method: string, path: string, body: unknown 
     const responseData = await response.json().catch(() => ({}))
     if (!response.ok) {
       if (response.status === 401) window.dispatchEvent(new CustomEvent('auth:unauthorized'))
+      if (responseData.error === 'error.second_factor_setup_required') window.dispatchEvent(new CustomEvent('auth:second-factor-required'))
       throw new Error(responseData.message || responseData.error || `HTTP ${response.status}`)
     }
     return responseData
@@ -78,12 +79,26 @@ export interface DesignPage {
 export const api = {
   // - Auth ---------------------------------
   login:       (credentials: { email: string; password: string; remember?: boolean }) => request('POST', '/auth/login', credentials),
-  totpVerify:  (body: { pending_token: string; code: string; remember?: boolean }) => request('POST', '/auth/totp/verify', body),
-  totpSetup:   () => request('POST', '/auth/totp/setup'),
-  totpEnable:  (body: { code: string }) => request('POST', '/auth/totp/enable', body),
+  totpVerify:  (body: { pending_token: string; code: string; remember?: boolean }) => request<User>('POST', '/auth/totp/verify', body),
+  totpSetup:   (password: string) => request<{ secret: string; uri: string }>('POST', '/auth/totp/setup', { password }),
+  totpEnable:  (body: { code: string }) => request<{ recovery_codes: string[] }>('POST', '/auth/totp/enable', body),
   totpDisable: (body: { password: string }) => request('POST', '/auth/totp/disable', body),
   logout:      () => request('POST', '/auth/logout'),
   /** What the sign-in page offers. Public. */
+  recoveryVerify:      (body: { pending_token: string; code: string; remember?: boolean }) => request<User>('POST', '/auth/second-factor/recovery', body),
+  passkeyStepOptions:  (pendingToken: string) => request<any>('POST', '/auth/second-factor/passkey/options', { pending_token: pendingToken }),
+  passkeyVerify:       (body: { pending_token: string; credential: unknown; remember?: boolean }) => request<User>('POST', '/auth/second-factor/passkey', body),
+  /** The second step that single sign-on has opened. Answers once. */
+  secondStep:          () => request<SecondStep>('GET', '/auth/second-factor'),
+  passkeyLoginOptions: () => request<{ flow: string; options: any }>('POST', '/auth/passkeys/login/options', {}),
+  passkeyLogin:        (body: { flow: string; credential: unknown; remember?: boolean }) => request<User>('POST', '/auth/passkeys/login', body),
+  ownSecurity:         () => request<OwnSecurity>('GET', '/auth/security'),
+  passkeySetup:        (password: string) => request<any>('POST', '/auth/passkeys/options', { password }),
+  passkeyAdd:          (body: { name: string; credential: unknown }) => request<{ recovery_codes: string[] }>('POST', '/auth/passkeys', body),
+  passkeyDelete:       (id: number, password: string) => request('POST', `/auth/passkeys/${id}/delete`, { password }),
+  renewRecoveryCodes:  (password: string) => request<{ recovery_codes: string[] }>('POST', '/auth/recovery-codes', { password }),
+  setAfterSso:         (enabled: boolean, password = '') => request('PUT', '/auth/after-sso', { enabled, password }),
+  setup:       (body: { name: string; password: string; language: string; remember: boolean }) => request<User>('POST', '/auth/setup', body),
   ssoInfo:     () => request<SsoInfo>('GET', '/auth/sso'),
   /** Where the browser itself goes to sign in; not a call. */
   ssoLoginUrl: (remember: boolean) => `${BASE}/auth/sso/login${remember ? '?remember=1' : ''}`,
@@ -218,6 +233,9 @@ export const api = {
 
   // - Download Queue ----------------------------
   queueDownload:    (data: { source_url: string; platform?: string }) => request('POST', '/download', data),
+  /** What is behind a share link of another MeshDepot. */
+  previewShared:    (url: string) => request<SharedPreview>('POST', '/imports/share/preview', { url }),
+  importPackage:    (formData: FormData) => upload('/imports/package', formData),
   getQueue:         () => request<QueueItem[]>('GET', '/download/queue'),
   getQueueItem:     (queueId: number) => request<QueueItem>('GET', `/download/${queueId}`),
   retryDownload:    (queueId: number) => request('POST', `/download/${queueId}/retry`),
@@ -231,13 +249,17 @@ export const api = {
   adminListUsers:     () => request<User[]>('GET', '/admin/users'),
   adminCreateUser:    (data: Record<string, unknown>) => request('POST', '/admin/users', data),
   adminUpdateUser:    (userId: string, data: Record<string, unknown>) => request('PUT', `/admin/users/${encodeURIComponent(userId)}`, data),
-  adminDeleteUser:    (userId: string) => request('DELETE', `/admin/users/${encodeURIComponent(userId)}`),
+  adminDeleteUser:    (userId: string, deleteFiles = false) =>
+    request<{ files_deleted: boolean }>('DELETE', `/admin/users/${encodeURIComponent(userId)}` + (deleteFiles ? '?delete_files=1' : '')),
   adminResetPassword: (userId: string, data: Record<string, unknown>) => request('POST', `/admin/users/${encodeURIComponent(userId)}/reset-password`, data),
+  adminResetSecondFactor: (userId: string) => request('DELETE', `/admin/users/${encodeURIComponent(userId)}/second-factor`),
   adminUserDetail:    (userId: string) => request('GET', `/admin/users/${encodeURIComponent(userId)}/detail`),
   adminHealth:        () => request('GET', '/admin/health'),
   adminVersion:       () => request('GET', '/admin/version'),
   adminGetSettings:    () => request('GET', '/admin/settings'),
   adminSaveSettings:   (data: Record<string, unknown>) => request('PUT', '/admin/settings', data),
+  adminGetSignInSecurity:  () => request<SignInSecurity>('GET', '/admin/sign-in-security'),
+  adminSaveSignInSecurity: (data: SignInSecurity) => request<SignInSecurity>('PUT', '/admin/sign-in-security', data),
   adminGetSso:         () => request<SsoSettings>('GET', '/admin/sso'),
   adminSaveSso:        (data: SsoSettings) => request<SsoSettings>('PUT', '/admin/sso', data),
   adminTestSso:        (data: SsoSettings) => request<{ ok: boolean; error?: string; detail?: string }>('POST', '/admin/sso/test', data),

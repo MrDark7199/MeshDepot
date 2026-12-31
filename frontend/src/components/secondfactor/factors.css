@@ -1,0 +1,35 @@
+/* Setting up a second factor: in a dialog of the settings and on a page of its own. */
+.md-factor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; }
+.md-factor p { margin: 0; color: var(--text2); line-height: 22px; text-wrap: pretty; }
+.md-factor :is(.md-settings-field, .md-notice) { margin: 0; }
+.md-factor .md-dialog-actions { margin-top: 6px; }
+/* A long label breaks on a narrow phone rather than widening the dialog. */
+.md-factor .md-dialog-actions > .md-btn { flex-shrink: 1; min-width: 0; white-space: normal; }
+/* Always black on white: some apps cannot read it the other way round. */
+.md-qr { display: block; width: min(208px, 100%); margin: 0 auto; padding: 12px; border-radius: var(--r-md); background: #fff; }
+[data-layout='ink'] .md-qr { border: 3px solid var(--strong); }
+.md-qr path { fill: #000; }
+.md-factor details { color: var(--text2); }
+.md-factor summary { width: fit-content; color: var(--accent-light); cursor: pointer; }
+.md-factor details code { display: block; margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--input-bg); color: var(--text); font: 14px/22px var(--font-code); overflow-wrap: anywhere; user-select: all; }
+.md-recovery { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(116px, 40%), 1fr)); gap: 6px 12px; margin: 0; padding: 14px 16px; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--input-bg); color: var(--text); font: 14px/22px var(--font-code); list-style: none; user-select: text; }
+
+/* The choice on the page of its own. */
+.md-factor-choice { display: grid; gap: 12px; }
+.md-factor-choice > button { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 14px; align-items: center; width: 100%; padding: 14px 16px; border: 1px solid var(--border2); border-radius: var(--r-md); background: none; color: var(--text); font: 400 14px/20px var(--font-ui); text-align: left; cursor: pointer; }
+.md-factor-choice > button:hover:not(:disabled) { background: var(--bg4); }
+.md-factor-choice > button:disabled { opacity: .55; cursor: not-allowed; }
+.md-factor-choice .md-icon { grid-row: 1 / 3; color: var(--accent-light); }
+.md-factor-choice b { font-weight: 600; }
+.md-factor-choice span { color: var(--muted); font-size: 13px; line-height: 18px; }
+[data-layout='ink'] .md-factor-choice > button { border: 3px solid var(--strong); }
+[data-layout='ink'] .md-factor-choice span { font-size: 14px; line-height: 20px; }
+.md-factor-leave { margin-top: 18px; }
+
+/* The passkeys in the settings. */
+.md-passkeys { margin: 0; padding: 0; list-style: none; }
+.md-passkeys > li { display: flex; align-items: center; gap: 16px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+.md-passkeys > li:first-child { padding-top: 0; }
+.md-passkeys > li > div { flex: 1; min-width: 0; }
+.md-passkeys b { display: block; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.md-passkeys .md-hint { margin: 0; overflow-wrap: anywhere; }

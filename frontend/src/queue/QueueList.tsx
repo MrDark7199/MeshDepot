@@ -2,7 +2,7 @@ import { For, Show, createEffect, createMemo, createResource, createSignal } fro
 import type { JSX } from 'solid-js'
 import { Icon } from '../components/Icon'
 import type { IconName } from '../components/Icon'
-import { platformLabel } from '../constants/platforms'
+import { SHARED_FILE, SHARED_LINK, platformLabel } from '../constants/platforms'
 import type { DownloadQueueStore } from '../hooks/useDownloadQueue'
 import { isNarrow } from '../hooks/useNarrow'
 import { useI18n } from '../i18n/index'
@@ -31,6 +31,8 @@ const coverOf = (id: DesignID) => {
   }
   return cover
 }
+
+const hostOf = (url?: string) => { try { return new URL(url ?? '').host } catch { return '' } }
 
 export interface QueueListProps {
   downloads: DownloadQueueStore
@@ -62,9 +64,15 @@ export function QueueList(props: QueueListProps) {
   const inspects = () => layout() === 'workspace' && !isNarrow()
   const chosen = () => entries().find(entry => entry.id === chosenId()) ?? failed()[0] ?? running()[0] ?? waiting()[0] ?? finished()[0]
 
-  const platformOf = (entry: QueueEntry) => entry.platform ? platformLabel(entry.platform, translate) : ''
+  const platformOf = (entry: QueueEntry) => {
+    if (entry.platform === SHARED_LINK) return hostOf(entry.source_url)
+    if (entry.platform === SHARED_FILE) return translate('q_file')
+    return entry.platform ? platformLabel(entry.platform, translate) : ''
+  }
   const titleOf = (entry: QueueEntry) => {
     if (entry.design_name) return entry.design_name
+    // Its address says nothing but a long token.
+    if (entry.platform === SHARED_LINK) return translate('q_shared_design')
     const url = shortUrl(entry.source_url)
     // The platform is named right below where the list has its own line for it.
     return (layout() === 'workspace' || layout() === 'gallery' || isNarrow() ? url.replace(/^[^/]+\//, '') : url) || '-'
@@ -90,6 +98,7 @@ export function QueueList(props: QueueListProps) {
       return entry.retry_count > 0 && entry.max_retries
         ? `${text}, ${translate('q_attempt', { attempt: entry.retry_count + 1, limit: entry.max_retries })}` : text
     }
+    if (entry.status === 'done' && entry.platform === SHARED_FILE) return translate('q_finished_file', { time: timeOf(entry.done_at) })
     if (entry.status === 'done') return translate(entry.kind === 'update' ? 'q_finished_update' : 'q_finished_import', { platform: platformOf(entry), time: timeOf(entry.done_at) })
     return reasonOf(entry)
   }

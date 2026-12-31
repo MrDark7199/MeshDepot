@@ -6,6 +6,7 @@ package platforms
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -15,6 +16,16 @@ var lockedErrors = []string{
 	PrintablesRequiresPurchase, PrintablesUnavailable,
 	Cults3DRequiresPurchase,
 	MyMiniFactoryRequiresPurchase, MyMiniFactoryUnavailable,
+	ThingiverseUnavailable,
+}
+
+// goneErrors are the ones among them that say the model itself is gone.
+var goneErrors = []string{PrintablesUnavailable, MyMiniFactoryUnavailable, ThingiverseUnavailable}
+
+// SourceGone reports whether the platform answered that it no longer has the
+// model. A missing answer never counts.
+func SourceGone(message string) bool {
+	return slices.ContainsFunc(goneErrors, func(key string) bool { return strings.HasPrefix(message, key) })
 }
 
 // SourceLocked reports whether an error message means that the source is closed

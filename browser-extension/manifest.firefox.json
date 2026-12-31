@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "MeshDepot Importer",
-  "version": "0.2.0",
+  "version": "0.2.3",
   "description": "Import the design you are looking at - MakerWorld, Printables, Thingiverse or MyMiniFactory - into your own MeshDepot.",
   "icons": {
     "16": "icons/icon-16.png",
@@ -91,6 +91,9 @@
         ]
       }
     }
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'"
   },
   "background": {
     "scripts": [

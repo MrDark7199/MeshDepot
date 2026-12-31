@@ -1,6 +1,11 @@
 package platforms
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+)
 
 // The merge rule is the point of this path, so it is tested without a network:
 // gaps are filled, existing values kept, and the description replaced only when
@@ -12,7 +17,8 @@ func TestEnrichKeepsWhatTheBrowserFound(t *testing.T) {
 		Author:      "someone",
 		Description: "A first sentence.",
 		Tags:        []string{"page-tag"},
-		ImageURLs:   []string{"https://example.invalid/from-page.png"},
+		CoverURL:    "https://example.invalid/cropped-for-sharing.png",
+		ImageURLs:   []string{"https://example.invalid/thumbnail.png"},
 	}
 	public := PublicMeta{
 		Name:        "From the API",
@@ -32,8 +38,20 @@ func TestEnrichKeepsWhatTheBrowserFound(t *testing.T) {
 	if request.Description != public.Description {
 		t.Fatalf("the longer description did not win: %q", request.Description)
 	}
-	if len(request.ImageURLs) != 2 {
-		t.Fatalf("pictures should be joined, got %v", request.ImageURLs)
+	// The page's pictures are smaller copies of the same ones.
+	if got := pictureURLs(request); !slices.Equal(got, public.ImageURLs) {
+		t.Fatalf("only the originals should be left, got %v", got)
+	}
+}
+
+func TestPagePicturesStayWhenThePlatformNamesNone(t *testing.T) {
+	request := BrowserImportRequest{
+		CoverURL:  "https://example.invalid/a.png",
+		ImageURLs: []string{"https://example.invalid/a.png", "https://example.invalid/b.png"},
+	}
+	mergePublicMetadata(&request, PublicMeta{Name: "Spool Bot"})
+	if got := pictureURLs(request); !slices.Equal(got, []string{"https://example.invalid/a.png", "https://example.invalid/b.png"}) {
+		t.Fatalf("the page's pictures were lost: %v", got)
 	}
 }
 
@@ -63,19 +81,17 @@ func TestEnrichNeverShortensTheDescription(t *testing.T) {
 	}
 }
 
-// A platform lists everything the designer uploaded, models and brochures alike.
-// Importing the lot put a PDF in the library beside the parts; the Thingiverse
-// downloader has always preferred the printable ones, and this path now does the
-// same.
-func TestPreferPrintableDropsWhatIsNotAModel(t *testing.T) {
+// A platform lists everything the designer uploaded. The instructions belong to
+// the design, the photos do not.
+func TestPreferPrintableKeepsPartsAndInstructions(t *testing.T) {
 	chosen := preferPrintable([]BrowserImportFile{
-		{Name: "brochure.pdf", URL: "https://example.invalid/brochure.pdf"},
+		{Name: "Instructions.PDF", URL: "https://example.invalid/brochure.pdf"},
 		{Name: "body.stl", URL: "https://example.invalid/body.stl"},
 		{Name: "photo.jpg", URL: "https://example.invalid/photo.jpg"},
 		{Name: "case.3mf", URL: "https://example.invalid/case.3mf"},
 	})
-	if len(chosen) != 2 || chosen[0].Name != "body.stl" || chosen[1].Name != "case.3mf" {
-		t.Fatalf("expected the two models, got %+v", chosen)
+	if len(chosen) != 3 || chosen[0].Name != "Instructions.PDF" || chosen[1].Name != "body.stl" || chosen[2].Name != "case.3mf" {
+		t.Fatalf("expected the instructions and the two models, got %+v", chosen)
 	}
 }
 
@@ -83,7 +99,7 @@ func TestPreferPrintableDropsWhatIsNotAModel(t *testing.T) {
 // download - the address carries it instead.
 func TestPreferPrintableFallsBackToTheAddress(t *testing.T) {
 	chosen := preferPrintable([]BrowserImportFile{
-		{URL: "https://example.invalid/files/manual.pdf"},
+		{URL: "https://example.invalid/files/photo.jpg"},
 		{URL: "https://example.invalid/files/bracket.stl?signature=abc"},
 	})
 	if len(chosen) != 1 || chosen[0].URL != "https://example.invalid/files/bracket.stl?signature=abc" {
@@ -101,5 +117,40 @@ func TestPreferPrintableKeepsEverythingWhenNothingMatches(t *testing.T) {
 	}
 	if chosen := preferPrintable(entries); len(chosen) != 2 {
 		t.Fatalf("expected both kept, got %+v", chosen)
+	}
+}
+
+func TestGeneratedPDFIsDroppedOnceTheRealOnesAreFound(t *testing.T) {
+	const part, manual, summary = "body.stl", "manual.pdf", "lamp.pdf"
+	sizes := map[string]int{part: 300, manual: 200, summary: 100}
+	cases := []struct {
+		name     string
+		files    []string
+		uploaded []int64
+		want     []string
+	}{
+		{"nothing uploaded, so it is the summary", []string{part, summary}, nil, []string{part}},
+		{"instructions and summary", []string{part, manual, summary}, []int64{200}, []string{part, manual}},
+		{"one of the uploads not recognised", []string{part, manual, summary}, []int64{200, 999}, []string{part, manual, summary}},
+		{"nothing but a PDF", []string{summary}, nil, []string{summary}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			var files []DownloadedFile
+			for _, name := range testCase.files {
+				path := filepath.Join(t.TempDir(), name)
+				if failure := os.WriteFile(path, make([]byte, sizes[name]), 0o644); failure != nil {
+					t.Fatal(failure)
+				}
+				files = append(files, DownloadedFile{TempPath: path, Name: name})
+			}
+			var got []string
+			for _, file := range dropGeneratedPDF(files, testCase.uploaded) {
+				got = append(got, file.Name)
+			}
+			if !slices.Equal(got, testCase.want) {
+				t.Errorf("kept %q, want %q", got, testCase.want)
+			}
+		})
 	}
 }

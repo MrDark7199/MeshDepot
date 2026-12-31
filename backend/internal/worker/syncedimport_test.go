@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"testing"
@@ -17,7 +18,7 @@ func syncAndRun(t *testing.T, database *sql.DB, failure error) int {
 	if enqueueFailure != nil || id == 0 {
 		t.Fatalf("the sync must queue the design, got %d with %v", id, enqueueFailure)
 	}
-	NewQueueWorker(database, func(Job) (int, error) { return 7, failure }, func(string) int { return 0 }).RunOnce()
+	NewQueueWorker(database, func(context.Context, Job) (int, error) { return 7, failure }, func(string) int { return 0 }).RunOnce()
 	return id
 }
 

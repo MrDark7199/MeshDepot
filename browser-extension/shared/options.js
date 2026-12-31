@@ -242,6 +242,10 @@ document.getElementById('save').addEventListener('click', async () => {
     report('bad', 'Enter the address of your MeshDepot instance, for example http://localhost:9000.')
     return
   }
+  if (needsHttps(instanceUrl)) {
+    report('bad', 'Not saved. ' + HTTPS_NEEDED)
+    return
+  }
   let outcome
   try {
     outcome = await ensurePermission(instanceUrl)

@@ -417,7 +417,7 @@ func TestSupported(t *testing.T) {
 			t.Errorf("%s should be supported", name)
 		}
 	}
-	for _, name := range []string{"a.stl", "a.3mf", "a.obj", "a.zip", "a"} {
+	for _, name := range []string{"a.stl", "a.obj", "a.zip", "a"} {
 		if Supported(name) {
 			t.Errorf("%s should not be supported", name)
 		}

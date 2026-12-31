@@ -1,6 +1,7 @@
 package platforms
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -59,9 +60,15 @@ func socksStandIn(t *testing.T) {
 	}()
 }
 
-// downloadWithInstructions downloads a model of one part and one PDF. It returns
-// the stored names and the file types that were asked for.
-func downloadWithInstructions(t *testing.T, partAvailable bool) (names, asked []string, failure error) {
+const (
+	listedPart  = `"stls":[{"id":"7","name":"body.stl","folder":"Parts"}]`
+	listedPrint = `"slas":[{"id":"9","name":"body.sl1"}],"gcodes":[{"id":"10","name":"body.gcode","folder":"MK4"}]`
+	listedPDF   = `"otherFiles":[{"id":"8","name":"Lamp Instructions.pdf","folder":"Instructions"}]`
+)
+
+// downloadListed downloads a model with the given file lists. It returns the
+// stored names and the file types that were asked for.
+func downloadListed(t *testing.T, partAvailable bool, lists ...string) (names, asked []string, failure error) {
 	t.Helper()
 	socksStandIn(t)
 	var server *httptest.Server
@@ -77,18 +84,23 @@ func downloadWithInstructions(t *testing.T, partAvailable bool) (names, asked []
 		case "/manual.pdf":
 			fmt.Fprint(writer, "%PDF-1.7\n"+strings.Repeat("instructions\n", 100))
 			return
+		case "/print":
+			fmt.Fprint(writer, "; print file\n"+strings.Repeat("G1 X1 Y1\n", 100))
+			return
 		}
 		body, _ := io.ReadAll(request.Body)
 		switch query := string(body); {
 		case strings.Contains(query, "fileType:stl"):
 			asked = append(asked, "stl")
 			fmt.Fprintf(writer, `{"data":{"getDownloadLink":{"ok":true,"output":{"link":"%s/body.stl"}}}}`, server.URL)
+		case strings.Contains(query, "fileType:sla"), strings.Contains(query, "fileType:gcode"):
+			asked = append(asked, "print")
+			fmt.Fprintf(writer, `{"data":{"getDownloadLink":{"ok":true,"output":{"link":"%s/print"}}}}`, server.URL)
 		case strings.Contains(query, "fileType:other"):
 			asked = append(asked, "other")
 			fmt.Fprintf(writer, `{"data":{"getDownloadLink":{"ok":true,"output":{"link":"%s/manual.pdf"}}}}`, server.URL)
 		case strings.Contains(query, "otherFiles"):
-			fmt.Fprint(writer, `{"data":{"print":{"name":"Lamp","stls":[{"id":"7","name":"body.stl","folder":"Parts"}],
-				"otherFiles":[{"id":"8","name":"Lamp Instructions.pdf","folder":"Instructions"}]}}}`)
+			fmt.Fprintf(writer, `{"data":{"print":{"name":"Lamp",%s}}}`, strings.Join(lists, ","))
 		}
 	}))
 	defer server.Close()
@@ -106,30 +118,43 @@ func downloadWithInstructions(t *testing.T, partAvailable bool) (names, asked []
 	}
 	deps := Deps{DB: database, Crypto: crypto.New("test-key"), Tor: tor.New("")}
 	owner := Owner{ID: 1, Layout: storage.New(t.TempDir()).User("member")}
-	result, failure := Printables{deps}.Download("https://www.printables.com/model/5", owner, nil)
+	result, failure := Printables{deps}.Download(context.Background(), "https://www.printables.com/model/5", owner, nil)
 	for _, file := range result.Files {
 		names = append(names, file.Name)
 	}
 	return names, asked, failure
 }
 
-func TestPrintablesInstructionsComeWithTheParts(t *testing.T) {
-	names, _, failure := downloadWithInstructions(t, true)
+func TestPrintablesPrintFilesAndInstructionsComeWithTheParts(t *testing.T) {
+	names, _, failure := downloadListed(t, true, listedPart, listedPrint, listedPDF)
 	if failure != nil {
 		t.Fatal(failure)
 	}
-	if want := []string{"Parts/body.stl", "Instructions/Lamp Instructions.pdf"}; !slices.Equal(names, want) {
+	if want := []string{"Parts/body.stl", "body.sl1", "MK4/body.gcode", "Instructions/Lamp Instructions.pdf"}; !slices.Equal(names, want) {
 		t.Errorf("stored %q, want %q", names, want)
 	}
 }
 
-// A version holding nothing but the PDF would replace the parts on a resync.
-func TestPrintablesInstructionsAloneAreNoDesign(t *testing.T) {
-	names, asked, failure := downloadWithInstructions(t, false)
+func TestPrintablesModelOfPrintFilesOnly(t *testing.T) {
+	names, _, failure := downloadListed(t, true, listedPrint, listedPDF)
+	if failure != nil {
+		t.Fatal(failure)
+	}
+	if want := []string{"body.sl1", "MK4/body.gcode", "Instructions/Lamp Instructions.pdf"}; !slices.Equal(names, want) {
+		t.Errorf("stored %q, want %q", names, want)
+	}
+	if _, _, failure := downloadListed(t, true, listedPDF); failure == nil {
+		t.Error("instructions alone were taken for a design")
+	}
+}
+
+// A version without the parts would replace them on a resync.
+func TestPrintablesNothingIsStoredWithoutTheParts(t *testing.T) {
+	names, asked, failure := downloadListed(t, false, listedPart, listedPrint, listedPDF)
 	if failure == nil || len(names) != 0 {
 		t.Errorf("expected a failure, got files %q", names)
 	}
-	if slices.Contains(asked, "other") {
-		t.Error("the instructions were loaded although no part was")
+	if slices.ContainsFunc(asked, func(fileType string) bool { return fileType != "stl" }) {
+		t.Errorf("asked for %q although no part was loaded", asked)
 	}
 }

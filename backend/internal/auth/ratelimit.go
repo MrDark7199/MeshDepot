@@ -18,7 +18,7 @@ type rateEntry struct {
 	expires time.Time
 }
 
-// rateLimiter throttles failed logins per IP (replaces the Redis counters).
+// rateLimiter throttles failed logins, per IP and per what the key names (replaces the Redis counters).
 type rateLimiter struct {
 	mutex sync.Mutex
 	data  map[string]rateEntry
@@ -72,6 +72,23 @@ func (limiter *rateLimiter) Record(ip string) {
 	}
 	entry.count++
 	limiter.data[ip] = entry
+}
+
+// Take counts an attempt before it is made and reports whether it still fits,
+// so that attempts sent at the same time cannot slip past the limit together.
+func (limiter *rateLimiter) Take(key string, limit int) bool {
+	limiter.mutex.Lock()
+	defer limiter.mutex.Unlock()
+	entry, ok := limiter.data[key]
+	if !ok || time.Now().After(entry.expires) {
+		entry = rateEntry{expires: time.Now().Add(rateLimitWindow)}
+	}
+	if entry.count >= limit {
+		return false
+	}
+	entry.count++
+	limiter.data[key] = entry
+	return true
 }
 
 // Clear resets an IP's counter after a successful login.

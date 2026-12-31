@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -40,7 +41,7 @@ func TestSoftRateLimitKeepsJobPendingWithoutBurningRetries(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "makerworld")
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		return 0, errors.New("error.makerworld_captcha")
 	}, func(string) int { return 0 })
 
@@ -68,7 +69,7 @@ func TestPanickingProcessBecomesRetryableFailure(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "printables")
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		panic("unexpected platform response")
 	}, func(string) int { return 0 })
 	queueWorker.RunOnce()
@@ -88,7 +89,7 @@ func TestPanickingProcessBecomesRetryableFailure(t *testing.T) {
 // through the same error interface.
 func TestLogFailureHandlesEveryStage(t *testing.T) {
 	database := newTestDB(t)
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 0, nil }, func(string) int { return 0 })
 	job := Job{ID: 1, Platform: "printables", SourceURL: "https://example.org/model/1"}
 
 	for _, failure := range []error{
@@ -107,7 +108,7 @@ func TestTypedDownloadErrorKeepsPermanenceClassification(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "printables")
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		return 0, platforms.FilesError("error.printables_no_files")
 	}, func(string) int { return 0 })
 	queueWorker.RunOnce()
@@ -125,7 +126,7 @@ func TestRunOnceWithEmptyQueueDoesNothing(t *testing.T) {
 	database := newTestDB(t)
 	called := false
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		called = true
 		return 0, nil
 	}, func(string) int { return 0 })
@@ -144,7 +145,7 @@ func TestClaimNextHandsOverTheWholeJob(t *testing.T) {
 		t.Fatalf("insert job: %v", failure)
 	}
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 0, nil }, func(string) int { return 0 })
 	job, ok := queueWorker.claimNext()
 	if !ok {
 		t.Fatal("no job was claimed")
@@ -165,7 +166,7 @@ func TestClaimNextOnBrokenDatabase(t *testing.T) {
 	database := newTestDB(t)
 	database.Close()
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 0, nil }, func(string) int { return 0 })
 	if _, ok := queueWorker.claimNext(); ok {
 		t.Fatal("a closed database reported a claimed job")
 	}
@@ -177,7 +178,7 @@ func TestCooldownIsPerPlatform(t *testing.T) {
 	blocked := enqueue(t, database, "makerworld")
 	other := enqueue(t, database, "printables")
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 1, nil }, func(platform string) int {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 1, nil }, func(platform string) int {
 		if platform == "makerworld" {
 			return 30
 		}
@@ -248,7 +249,7 @@ func TestStartProcessesQueueAndStops(t *testing.T) {
 	id := enqueue(t, database, "printables")
 	processed := make(chan struct{}, 1)
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
 		processed <- struct{}{}
 		return 42, nil
 	}, func(string) int { return 0 })
@@ -278,5 +279,34 @@ func TestWaitTimesOut(t *testing.T) {
 
 	if queueWorker.Wait(20 * time.Millisecond) {
 		t.Fatal("Wait reported a finished loop although none was started")
+	}
+}
+
+// The pause between two imports is there for the platforms. Share links of
+// another MeshDepot follow each other at once, but a failed one waits.
+func TestShareLinksWaitOnlyAfterAFailure(t *testing.T) {
+	database := newTestDB(t)
+	var failure error
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
+		return 1, failure
+	}, func(string) int { return 600 })
+
+	first := enqueue(t, database, platforms.SharedLinkPlatform)
+	second := enqueue(t, database, platforms.SharedLinkPlatform)
+	queueWorker.RunOnce()
+	queueWorker.RunOnce()
+	for _, id := range []int{first, second} {
+		var status string
+		database.QueryRow("SELECT status FROM job_queue WHERE id = ?", id).Scan(&status)
+		if status != "done" {
+			t.Fatalf("job %d is %s", id, status)
+		}
+	}
+
+	failure = errors.New("connection reset")
+	enqueue(t, database, platforms.SharedLinkPlatform)
+	queueWorker.RunOnce()
+	if !queueWorker.onCooldown(platforms.SharedLinkPlatform) {
+		t.Fatal("a failed share link is tried again at once")
 	}
 }

@@ -185,13 +185,52 @@ func TestBrowserImportKeepsWhatItCouldFetch(t *testing.T) {
 	}
 }
 
+// The extension only sees the print files, so the server adds MakerWorld's guides.
+func TestBrowserImportAddsTheMakerWorldGuides(t *testing.T) {
+	testHarness := newHarness(t)
+	key := testHarness.withKey()
+	origin := httptest.NewServer(http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/design/7778":
+			fmt.Fprintf(responseWriter, `{"title":"Truck","designExtension":{"design_guide":[
+				{"name":"manual.pdf","url":"http://%[1]s/manual.pdf"},{"name":"gone.pdf","url":"http://%[1]s/gone.pdf"}]}}`, request.Host)
+		case "/gone.pdf":
+			responseWriter.WriteHeader(http.StatusNotFound)
+		default:
+			responseWriter.Write(bytes.Repeat([]byte(request.URL.Path), 100))
+		}
+	}))
+	defer origin.Close()
+	platforms.MakerWorldDesignAPI = origin.URL + "/design/"
+
+	importPlate := func(name string) map[string]any {
+		answer := testHarness.withApiKey(http.MethodPost, "/api/v1/imports/browser", key, map[string]any{
+			"source_url": "https://makerworld.com/en/models/7778",
+			"meta":       map[string]any{"name": "Truck"},
+			"files":      []map[string]any{{"name": name, "url": origin.URL + "/" + name}},
+		})
+		if answer.status != http.StatusCreated && answer.status != http.StatusOK {
+			t.Fatalf("the import answered %d: %s", answer.status, answer.rawBody)
+		}
+		return answer.data(t)
+	}
+	if data := importPlate("one.3mf"); data["file_count"] != float64(2) || data["skipped_count"] != float64(1) {
+		t.Errorf("expected plate and manual kept and one skipped, got %v / %v", data["file_count"], data["skipped_count"])
+	}
+	// A second profile of the same model joins the design, the manual is there.
+	importPlate("two.3mf")
+	if manuals := testHarness.count("SELECT COUNT(*) FROM design_file_entries WHERE relative_path = 'Guides/manual.pdf'"); manuals != 1 {
+		t.Errorf("the manual is stored %d times", manuals)
+	}
+}
+
 // Printables hands out a ZIP, MakerWorld a .3mf that happens to be one. Both
 // start with "PK", so the content has to decide, not the extension.
 func TestBrowserImportDecidesUnpackingByContentNotByName(t *testing.T) {
 	testHarness := newHarness(t)
 	key := testHarness.withKey()
 
-	// A real archive holding two models and a brochure, the way Printables packs one.
+	// A real archive holding two models and their instructions, the way Printables packs one.
 	var archive bytes.Buffer
 	writer := zip.NewWriter(&archive)
 	for _, name := range []string{"part-a.stl", "part-b.stl", "instructions.pdf"} {
@@ -236,16 +275,16 @@ func TestBrowserImportDecidesUnpackingByContentNotByName(t *testing.T) {
 	if answer.status != http.StatusCreated {
 		t.Fatalf("the import answered %d: %s", answer.status, answer.rawBody)
 	}
-	// Two out of the archive plus the untouched 3MF.
-	if count := answer.data(t)["file_count"]; count != float64(3) {
-		t.Fatalf("expected 3 files (2 models unpacked + 1 kept, the brochure dropped), got %v", count)
+	// Three out of the archive plus the untouched 3MF.
+	if count := answer.data(t)["file_count"]; count != float64(4) {
+		t.Fatalf("expected 4 files (2 models and a PDF unpacked + 1 kept), got %v", count)
 	}
 	if pdfs := testHarness.count(`
 		SELECT COUNT(*) FROM design_file_entries e
 		JOIN design_files f ON f.id = e.design_file_id
 		WHERE f.design_id IN (SELECT id FROM designs WHERE user_id = ?) AND e.filename LIKE '%.pdf'`,
-		testHarness.userID); pdfs != 0 {
-		t.Fatalf("a brochure from inside the archive was stored (%d)", pdfs)
+		testHarness.userID); pdfs != 1 {
+		t.Fatalf("expected the instructions from inside the archive, got %d PDFs", pdfs)
 	}
 
 	designID := testHarness.scalarInt("SELECT id FROM designs WHERE user_id = ? AND source_url = ?",
@@ -255,8 +294,8 @@ func TestBrowserImportDecidesUnpackingByContentNotByName(t *testing.T) {
 	entries := testHarness.count(`
 		SELECT COUNT(*) FROM design_file_entries e
 		JOIN design_files f ON f.id = e.design_file_id WHERE f.design_id = ?`, designID)
-	if entries != 3 {
-		t.Fatalf("expected 3 stored files, got %d", entries)
+	if entries != 4 {
+		t.Fatalf("expected 4 stored files, got %d", entries)
 	}
 	// The archive was unpacked despite being called ".3mf" ...
 	parts := testHarness.count(`

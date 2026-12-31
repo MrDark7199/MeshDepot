@@ -47,3 +47,29 @@ function stopListeningToExtension(listener) {
     // As above.
   }
 }
+
+/**
+ * Whether the API key would leave the home network readable: over http, to
+ * anything but this computer, a private address or a name only a local network
+ * has. The server refuses such a request, but by then the key has been sent.
+ */
+function needsHttps(instanceUrl) {
+  let address
+  try {
+    address = new URL(instanceUrl)
+  } catch (failure) {
+    return false
+  }
+  if (address.protocol !== 'http:') return false
+  // Already normalised by URL: "http://2130706433" reads 127.0.0.1 here.
+  const host = address.hostname.toLowerCase().replace(/\.$/, '')
+  if (host.startsWith('[')) return !/^\[(::1\]|f[cd][0-9a-f]{2}:|fe[89ab][0-9a-f]:)/.test(host)
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) {
+    return !/^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)
+  }
+  if (!host.includes('.')) return false
+  return !/\.(localhost|local|lan|internal|home\.arpa|fritz\.box)$/.test(host)
+}
+
+const HTTPS_NEEDED = 'This address needs https://. Over http:// anyone on the way could read the API key; '
+  + 'that is only allowed on this computer and in your home network.'

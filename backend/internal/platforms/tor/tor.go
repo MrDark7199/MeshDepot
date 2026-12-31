@@ -24,20 +24,25 @@ import (
 // The container shares the host's network stack, so these are host ports: one
 // contiguous block with the app (9000) and the Firefox resolver (9001) rather
 // than Tor's defaults, which would collide with a Tor already on the machine.
-// Overridable so such a deployment can move them without a rebuild. SocksAddr is
+// Set by the deployment, so they can move without a rebuild. SocksAddr is
 // exported because the admin health check dials it.
 var (
-	SocksAddr   = addressFromEnvironment("TOR_SOCKS_ADDR", "127.0.0.1:9002")
+	SocksAddr   = addressFromEnvironment("TOR_SOCKS_ADDR", "")
 	controlAddr = addressFromEnvironment("TOR_CONTROL_ADDR", "127.0.0.1:9003")
 )
 
-// addressFromEnvironment treats a blank value as unset: an empty variable in a
-// compose file is a mistake, not an instruction.
+// Enabled reports whether this deployment runs Tor: without a SOCKS address it
+// does not, and everything goes out directly.
+func Enabled() bool { return SocksAddr != "" }
+
+// addressFromEnvironment counts a value without a port as unset: that is what
+// "127.0.0.1:${TOR_SOCKS_PORT-9002}" leaves when the port is emptied in .env.
 func addressFromEnvironment(key, fallback string) string {
-	if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-		return value
+	value := strings.TrimSpace(os.Getenv(key))
+	if _, port, failure := net.SplitHostPort(value); failure != nil || port == "" {
+		return fallback
 	}
-	return fallback
+	return value
 }
 
 type Supervisor struct {

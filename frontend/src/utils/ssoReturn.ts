@@ -8,6 +8,8 @@
 export interface SsoReturn {
   /** Signed in; "remember" when the session outlives the browser. */
   signedIn: '' | 'session' | 'remember'
+  /** The provider is satisfied, and the own second factor is still to come. */
+  secondFactor: boolean
   /** The own account has just been connected. */
   linked: boolean
   /** An i18n key, or "". Anything else in the address is not shown: a link could
@@ -26,6 +28,7 @@ function take(): SsoReturn {
   }
   return {
     signedIn: outcome === 'session' || outcome === 'remember' ? outcome : '',
+    secondFactor: outcome === 'second_factor',
     linked: outcome === 'linked',
     error: error === null ? '' : /^error\.[a-z_]+$/.test(error) ? error : 'error.sso_failed',
   }

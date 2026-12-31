@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -57,7 +58,7 @@ func statusOf(t *testing.T, database *sql.DB, id int) (string, int, sql.NullInt6
 func TestSuccess(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "printables")
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 42, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 42, nil }, func(string) int { return 0 })
 	queueWorker.RunOnce()
 	status, _, designID := statusOf(t, database, id)
 	if status != "done" || !designID.Valid || designID.Int64 != 42 {
@@ -68,7 +69,9 @@ func TestSuccess(t *testing.T) {
 func TestPermanentFailure(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "thingiverse")
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, errors.New("error.platform_credentials_required:thingiverse") }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) {
+		return 0, errors.New("error.platform_credentials_required:thingiverse")
+	}, func(string) int { return 0 })
 	queueWorker.RunOnce()
 	status, retry, _ := statusOf(t, database, id)
 	if status != "failed" || retry != 0 {
@@ -79,7 +82,7 @@ func TestPermanentFailure(t *testing.T) {
 func TestTransientRetry(t *testing.T) {
 	database := newTestDB(t)
 	id := enqueue(t, database, "printables")
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, errors.New("network boom") }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 0, errors.New("network boom") }, func(string) int { return 0 })
 	queueWorker.RunOnce()
 	status, retry, _ := statusOf(t, database, id)
 	if status != "pending" || retry != 1 {
@@ -99,7 +102,7 @@ func TestCooldownSkips(t *testing.T) {
 	first := enqueue(t, database, "makerworld")
 	second := enqueue(t, database, "makerworld")
 	calls := 0
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { calls++; return calls, nil }, func(platform string) int { return 30 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { calls++; return calls, nil }, func(platform string) int { return 30 })
 	queueWorker.RunOnce() // claims first, sets cooldown
 	queueWorker.RunOnce() // second is blocked by the cooldown
 	statusFirst, _, _ := statusOf(t, database, first)
@@ -125,7 +128,7 @@ func TestResetStuck(t *testing.T) {
 	result2, _ := database.Exec("INSERT INTO job_queue (user_id, source_url, platform, status, started_at, retry_count) VALUES (1,'u','printables','running',?,3)", old)
 	id2, _ := result2.LastInsertId()
 
-	queueWorker := NewQueueWorker(database, func(Job) (int, error) { return 0, nil }, func(string) int { return 0 })
+	queueWorker := NewQueueWorker(database, func(context.Context, Job) (int, error) { return 0, nil }, func(string) int { return 0 })
 	queueWorker.ResetStuck()
 
 	status1, retry1, _ := statusOf(t, database, int(id1))
@@ -149,7 +152,7 @@ func TestClaimCarriesThePublicIDOfTheJobOwner(t *testing.T) {
 	}
 	database.Exec("INSERT INTO job_queue (user_id, source_url, platform, status) VALUES (1, 'https://example.org/model/1', 'thingiverse', 'pending')")
 
-	queueWorker := NewQueueWorker(database, func(job Job) (int, error) {
+	queueWorker := NewQueueWorker(database, func(_ context.Context, job Job) (int, error) {
 		if job.UserPublicID != publicID {
 			t.Errorf("the job carries %q, want %q", job.UserPublicID, publicID)
 		}

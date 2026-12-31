@@ -34,6 +34,29 @@ func (store *ttlStore) Set(key, value string, lifetime time.Duration) {
 	store.mutex.Unlock()
 }
 
+// Add stores a value unless the key is taken, and reports whether it did.
+func (store *ttlStore) Add(key, value string, lifetime time.Duration) bool {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	if entry, ok := store.data[key]; ok && time.Now().Before(entry.expires) {
+		return false
+	}
+	store.data[key] = ttlEntry{value: value, expires: time.Now().Add(lifetime)}
+	return true
+}
+
+// Take returns a value and removes it, for what is good only once.
+func (store *ttlStore) Take(key string) (string, bool) {
+	store.mutex.Lock()
+	defer store.mutex.Unlock()
+	entry, ok := store.data[key]
+	delete(store.data, key)
+	if !ok || time.Now().After(entry.expires) {
+		return "", false
+	}
+	return entry.value, true
+}
+
 // Get returns the value if present and not expired.
 func (store *ttlStore) Get(key string) (string, bool) {
 	store.mutex.Lock()

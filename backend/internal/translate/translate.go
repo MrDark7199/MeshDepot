@@ -304,53 +304,67 @@ func (service *Service) OriginalOf(designID int, field string) string {
 	return value
 }
 
-func (service *Service) deleteDisplayRows(designID int) {
+func (service *Service) deleteDisplayRows(designID int, fields []Field) {
 	for _, target := range displayTargets {
-		dbutil.ExecLogged(service.DB, "DELETE FROM design_translations WHERE design_id=? AND lang=?", designID, target.language)
+		for _, field := range fields {
+			dbutil.ExecLogged(service.DB, "DELETE FROM design_translations WHERE design_id=? AND field=? AND lang=?",
+				designID, field.Name, target.language)
+		}
 	}
 }
+
+// Field is one translatable text of a design: "name" or "description".
+type Field struct{ Name, Text string }
 
 // ApplyToDesign is the complete translation pipeline. storeOriginal=true persists
 // the inputs as 'original' rows, which is what downloads and syncs want.
 func (service *Service) ApplyToDesign(designID int, name string, description *string, storeOriginal bool) bool {
-	if !service.Enabled() {
+	fields := []Field{{"name", name}}
+	if description != nil && strings.TrimSpace(*description) != "" {
+		fields = append(fields, Field{"description", *description})
+	}
+	return service.ApplyFields(designID, fields, storeOriginal)
+}
+
+// ApplyFields is ApplyToDesign for some of the fields; the others stay as they are.
+func (service *Service) ApplyFields(designID int, fields []Field, storeOriginal bool) bool {
+	if len(fields) == 0 || !service.Enabled() {
 		return false
 	}
-	hasDescription := description != nil && strings.TrimSpace(*description) != ""
-	texts := []string{name}
-	if hasDescription {
-		texts = append(texts, *description)
+	texts := make([]string, len(fields))
+	for index, field := range fields {
+		texts[index] = field.Text
+	}
+	shorten := func(field Field, text string) string {
+		if field.Name == "name" {
+			return truncateRunes(text, 255)
+		}
+		return text
 	}
 
 	english, ok := service.translate(texts, canonicalTarget)
 	if !ok {
-		service.deleteDisplayRows(designID)
+		service.deleteDisplayRows(designID, fields)
 		return false
 	}
-
-	if storeOriginal {
-		service.upsertRow(designID, "name", "original", name)
-		if hasDescription {
-			service.upsertRow(designID, "description", "original", *description)
+	for index, field := range fields {
+		if storeOriginal {
+			service.upsertRow(designID, field.Name, "original", field.Text)
 		}
+		column := "name"
+		if field.Name == "description" {
+			column = "description"
+		}
+		dbutil.ExecLogged(service.DB, "UPDATE designs SET "+column+"=? WHERE id=?", shorten(field, english[index]), designID)
 	}
-
-	englishName := truncateRunes(english[0], 255)
-	if hasDescription {
-		dbutil.ExecLogged(service.DB, "UPDATE designs SET name=?, description=? WHERE id=?", englishName, english[1], designID)
-	} else {
-		dbutil.ExecLogged(service.DB, "UPDATE designs SET name=? WHERE id=?", englishName, designID)
-	}
-
 	for _, target := range displayTargets {
 		translated, ok := service.translate(texts, target.google)
 		if !ok {
-			service.deleteDisplayRows(designID)
+			service.deleteDisplayRows(designID, fields)
 			continue
 		}
-		service.upsertRow(designID, "name", target.language, truncateRunes(translated[0], 255))
-		if hasDescription {
-			service.upsertRow(designID, "description", target.language, translated[1])
+		for index, field := range fields {
+			service.upsertRow(designID, field.Name, target.language, shorten(field, translated[index]))
 		}
 	}
 	return true

@@ -8,11 +8,14 @@ package platforms
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
+	"net/url"
+	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +34,15 @@ var (
 	// server instead of the live service.
 	bambuAPIHost = "https://api.bambulab.com"
 	bambuWebHost = "https://bambulab.com"
+
+	MakerWorldDesignAPI = "https://makerworld.com/api/v1/design-service/design/"
+)
+
+// The folders MakerWorld's documents are stored in, named like its own page.
+const (
+	guidesFolder = "Guides"
+	bomFolder    = "BOM"
+	otherFolder  = "Other files"
 )
 
 // bambuBrowserUserAgent matches the TLS fingerprint the browser session
@@ -39,17 +51,147 @@ const bambuBrowserUserAgent = "Mozilla/5.0 (X11; Linux x86_64; rv:117.0) Gecko/2
 
 type Makerworld struct{ Deps }
 
+// makerWorldDesign is what the design service answers, with or without a login.
+type makerWorldDesign struct {
+	Title         string `json:"title"`
+	Name          string `json:"name"`
+	Summary       string `json:"summary"`
+	DesignCreator struct {
+		Name string `json:"name"`
+	} `json:"designCreator"`
+	CoverURL  string `json:"coverUrl"`
+	Instances []struct {
+		ID        json.Number `json:"id"`
+		Title     string      `json:"title"`
+		Extension struct {
+			ModelInfo struct {
+				Guides makerWorldDocuments `json:"auxiliaryGuide"`
+				BOM    makerWorldDocuments `json:"auxiliaryBom"`
+				Other  makerWorldDocuments `json:"auxiliaryOther"`
+			} `json:"modelInfo"`
+		} `json:"extention"` // spelled like this by MakerWorld
+	} `json:"instances"`
+	// Free text plus the fixed category tree ("Sculptures", "Art"): the categories
+	// are what the site itself filters by.
+	Tags       []string `json:"tags"`
+	Categories []struct {
+		Name string `json:"name"`
+	} `json:"categories"`
+	Extension struct {
+		Guides makerWorldDocuments `json:"design_guide"`
+		BOM    makerWorldDocuments `json:"design_bom"`
+		Other  makerWorldDocuments `json:"design_other"`
+	} `json:"designExtension"`
+}
+
 type makerWorldInstance struct {
-	id    string
-	title string
+	id        string
+	title     string
+	documents []Document
+}
+
+// makerWorldDocuments is one list of uploads beside the print profiles. An
+// unexpected shape reads as empty: a design is not to fail over its manual.
+type makerWorldDocuments []struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+func (documents *makerWorldDocuments) UnmarshalJSON(raw []byte) error {
+	type plain makerWorldDocuments
+	var parsed plain
+	if json.Unmarshal(raw, &parsed) == nil {
+		*documents = makerWorldDocuments(parsed)
+	}
+	return nil
+}
+
+// in names the documents under a folder, which keeps them apart from the print
+// files.
+func (documents makerWorldDocuments) in(folder string) []Document {
+	var named []Document
+	for _, document := range documents {
+		address, failure := url.Parse(document.URL)
+		if failure != nil || address.Host == "" {
+			continue
+		}
+		name := strings.ReplaceAll(sanitizeRel(document.Name), "/", "_")
+		if name == "" {
+			name = path.Base(address.Path)
+		} else if path.Ext(name) == "" {
+			name += path.Ext(address.Path)
+		}
+		named = append(named, Document{Name: folder + "/" + name, URL: document.URL})
+	}
+	return named
+}
+
+// chosen filters by profileId, otherwise all; it falls back to the first.
+func (design makerWorldDesign) chosen(instanceID string) []makerWorldInstance {
+	var all, wanted []makerWorldInstance
+	for _, listed := range design.Instances {
+		info := listed.Extension.ModelInfo
+		instance := makerWorldInstance{id: listed.ID.String(), title: listed.Title,
+			documents: slices.Concat(info.Guides.in(guidesFolder), info.BOM.in(bomFolder), info.Other.in(otherFolder))}
+		all = append(all, instance)
+		if instanceID == "" || instance.id == instanceID {
+			wanted = append(wanted, instance)
+		}
+	}
+	if len(wanted) == 0 && len(all) > 0 {
+		return all[:1]
+	}
+	return wanted
+}
+
+// documents lists what belongs to the design and to the given profiles.
+func (design makerWorldDesign) documents(instances []makerWorldInstance) []Document {
+	extension := design.Extension
+	listed := slices.Concat(extension.Guides.in(guidesFolder), extension.BOM.in(bomFolder), extension.Other.in(otherFolder))
+	for _, instance := range instances {
+		listed = append(listed, instance.documents...)
+	}
+	var unique []Document
+	seen := map[string]bool{}
+	for _, document := range listed {
+		if !seen[document.URL] {
+			seen[document.URL] = true
+			unique = append(unique, document)
+		}
+	}
+	return unique
+}
+
+// makerWorldPublicDocuments asks without a login, which is all a public design
+// needs. Used for an import through the browser extension.
+func makerWorldPublicDocuments(ctx context.Context, sourceURL string) []Document {
+	match := modelIDPattern.FindStringSubmatch(sourceURL)
+	if match == nil {
+		return nil
+	}
+	instanceID := ""
+	if profile := profileIDPattern.FindStringSubmatch(sourceURL); profile != nil {
+		instanceID = profile[1]
+	}
+	raw, _ := directGet(ctx, MakerWorldDesignAPI+match[1], map[string]string{
+		"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+		"Referer":    "https://makerworld.com/",
+	})
+	var design makerWorldDesign
+	if json.Unmarshal(raw, &design) != nil {
+		logx.Warnf("[mw-dl] model=%s: the design data could not be read, so no guides are loaded", match[1])
+		return nil
+	}
+	return design.documents(design.chosen(instanceID))
 }
 
 type resolvedFile struct {
-	name string
-	url  string
+	instanceID string
+	name       string
+	url        string
 }
 
-func (makerworld Makerworld) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
+func (makerworld Makerworld) Download(ctx context.Context, sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
 	userID := owner.ID
 	if progress == nil {
 		progress = func(string, string, int, int) {}
@@ -83,27 +225,9 @@ func (makerworld Makerworld) Download(sourceURL string, owner Owner, progress fu
 
 	// - Metadata (not captcha-gated) with retry ----------------
 	progress("fetching_metadata", "", 0, 0)
-	var meta struct {
-		Title         string `json:"title"`
-		Name          string `json:"name"`
-		Summary       string `json:"summary"`
-		DesignCreator struct {
-			Name string `json:"name"`
-		} `json:"designCreator"`
-		CoverURL  string `json:"coverUrl"`
-		Instances []struct {
-			ID    json.Number `json:"id"`
-			Title string      `json:"title"`
-		} `json:"instances"`
-		// Free text plus the fixed category tree ("Sculptures", "Art"): the categories
-		// are what the site itself filters by.
-		Tags       []string `json:"tags"`
-		Categories []struct {
-			Name string `json:"name"`
-		} `json:"categories"`
-	}
+	var meta makerWorldDesign
 	for attempt := 1; attempt <= 3; attempt++ {
-		raw, _ := directGet("https://makerworld.com/api/v1/design-service/design/"+modelID, authHeaders)
+		raw, _ := directGet(ctx, MakerWorldDesignAPI+modelID, authHeaders)
 		if json.Unmarshal(raw, &meta) == nil && (len(meta.Instances) > 0 || meta.Title != "" || meta.Name != "") {
 			break
 		}
@@ -123,55 +247,59 @@ func (makerworld Makerworld) Download(sourceURL string, owner Owner, progress fu
 		name = "MakerWorld #" + modelID
 	}
 
-	// Filter by profileId, otherwise all; fall back to the first.
-	var instances []makerWorldInstance
-	for _, instance := range meta.Instances {
-		id := instance.ID.String()
-		if instanceID != "" && id != instanceID {
-			continue
-		}
-		instances = append(instances, makerWorldInstance{id: id, title: instance.Title})
-	}
-	if len(instances) == 0 && len(meta.Instances) > 0 {
-		first := meta.Instances[0]
-		instances = []makerWorldInstance{{id: first.ID.String(), title: first.Title}}
-	}
+	instances := meta.chosen(instanceID)
 
-	tempDir, failure := makeTempDir(owner.Layout)
+	tempDir, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return Result{}, failure
 	}
 
 	// - Fetch f3mf presigned URLs from the browser context, then load directly -
 	progress("downloading_files", "", 0, len(instances))
-	resolved, captcha := makerworld.resolvePresigned(modelID, instances, token)
+	resolved, captcha := makerworld.resolvePresigned(ctx, modelID, instances, token)
 	var files []DownloadedFile
+	loaded := map[string]bool{}
 	for index, resolvedFileEntry := range resolved {
 		progress("downloading_files", "", index+1, len(resolved))
 		if resolvedFileEntry.url == "" {
 			continue
 		}
-		destination := filepath.Join(tempDir, resolvedFileEntry.name)
-		if written, status := streamDownload(resolvedFileEntry.url, destination, nil); status < 400 && written >= minValidFileBytes {
+		destination := freeTempPath(tempDir, resolvedFileEntry.name)
+		if written, status := streamDownload(ctx, resolvedFileEntry.url, destination, nil); status < 400 && written >= minValidFileBytes {
 			files = append(files, DownloadedFile{TempPath: destination, Name: resolvedFileEntry.name})
+			loaded[resolvedFileEntry.instanceID] = true
 		}
 	}
 
+	blocked := fmt.Errorf("error.makerworld_captcha:MakerWorld blocked the download of model %s with an anti-bot "+
+		"captcha (GeeTest, HTTP 418). This is triggered by rapid/bulk downloads and usually clears after a cooldown. "+
+		"Will be retried automatically.", modelID)
 	if len(files) == 0 {
 		if captcha {
-			return Result{}, FilesError("error.makerworld_captcha:MakerWorld blocked the download of model %s with an anti-bot "+
-				"captcha (GeeTest, HTTP 418). This is triggered by rapid/bulk downloads and usually clears after a cooldown. "+
-				"Will be retried automatically.", modelID)
+			return Result{}, FilesError("%w", blocked)
 		}
 		return Result{}, FilesError("error.makerworld_download_failed:Could not download files from MakerWorld model %s "+
 			"(browser blocked or returned no files). Will be retried automatically.", modelID)
+	}
+
+	var missing []string
+	for _, instance := range instances {
+		if instance.id != "" && !loaded[instance.id] {
+			missing = append(missing, instance.fileName())
+		}
+	}
+	// With some of the files the design is worth keeping, but the platform needs its
+	// pause all the same.
+	interrupted := ""
+	if captcha {
+		interrupted = blocked.Error()
 	}
 
 	var coverPath string
 	var allImages []string
 	if meta.CoverURL != "" {
 		progress("downloading_images", "", 0, 1)
-		if storedPath := downloadCover(owner.Layout, meta.CoverURL); storedPath != "" {
+		if storedPath := downloadCover(ctx, owner.Layout, meta.CoverURL); storedPath != "" {
 			coverPath = storedPath
 			allImages = []string{storedPath}
 		}
@@ -191,6 +319,9 @@ func (makerworld Makerworld) Download(sourceURL string, owner Owner, progress fu
 		AllImages:   allImages,
 		Tags:        uniqueStrings(tags),
 		Files:       files,
+		Missing:     missing,
+		Interrupted: interrupted,
+		Documents:   meta.documents(instances),
 	}, nil
 }
 
@@ -228,7 +359,7 @@ func makerworldLogin(email, password, totpSecret string) (token, reason string) 
 
 	// Step 1: initial login (api.bambulab.com, not CF-protected).
 	loginBody, _ := json.Marshal(map[string]string{"account": email, "password": password, "apiError": ""})
-	loginRaw, _ := directPost(bambuAPIHost+"/v1/user-service/user/login", string(loginBody), orcaHeaders)
+	loginRaw, _ := directPost(context.Background(), bambuAPIHost+"/v1/user-service/user/login", string(loginBody), orcaHeaders)
 	var loginData struct {
 		AccessToken string `json:"accessToken"`
 		LoginType   string `json:"loginType"`
@@ -345,14 +476,14 @@ type mwSidecarResponse struct {
 // Firefox keeps the domain-wide GeeTest cookies, so consecutive instances cost
 // one navigation each. reachable=false means the sidecar did not answer, which is
 // retryable; a captcha is not.
-func (makerworld Makerworld) mwResolveOne(modelID, instanceID, token string) (parsed mwSidecarResponse, reachable bool) {
+func (makerworld Makerworld) mwResolveOne(ctx context.Context, modelID, instanceID, token string) (parsed mwSidecarResponse, reachable bool) {
 	requestBody, _ := json.Marshal(map[string]any{
 		"modelID":    modelID,
 		"instanceID": instanceID,
 		"token":      token,
 	})
 	endpoint := strings.TrimRight(makerworld.Cfg.PlaywrightURL, "/") + "/resolve-makerworld"
-	request, failure := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(requestBody))
+	request, failure := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(requestBody))
 	if failure != nil {
 		return mwSidecarResponse{}, false
 	}
@@ -378,11 +509,19 @@ func (makerworld Makerworld) mwResolveOne(modelID, instanceID, token string) (pa
 	return parsed, true
 }
 
+func (instance makerWorldInstance) fileName() string {
+	name := strings.ReplaceAll(sanitizeRel(instance.title), "/", "_")
+	if name == "" {
+		name = "instance_" + instance.id
+	}
+	return name + ".3mf"
+}
+
 // resolvePresigned resolves one presigned f3mf URL per instance through the
 // sidecar, because the endpoint answers 418 to anything outside a browser. A
 // sidecar that does not answer is retried once; a captcha is not, since it means
 // the cookies are flagged and one 418 blocks the whole run.
-func (makerworld Makerworld) resolvePresigned(modelID string, instances []makerWorldInstance, token string) (files []resolvedFile, captcha bool) {
+func (makerworld Makerworld) resolvePresigned(ctx context.Context, modelID string, instances []makerWorldInstance, token string) (files []resolvedFile, captcha bool) {
 	if makerworld.Cfg.PlaywrightURL == "" {
 		logx.Errorf("[mw-dl] model=%s: no resolver configured (PLAYWRIGHT_URL is empty)", modelID)
 		return nil, false
@@ -394,13 +533,7 @@ func (makerworld Makerworld) resolvePresigned(modelID string, instances []makerW
 			if instance.id == "" {
 				continue
 			}
-			name := sanitizeFileName(instance.title)
-			if name == "" {
-				name = "instance_" + instance.id
-			}
-			name += ".3mf"
-
-			parsed, reachable := makerworld.mwResolveOne(modelID, instance.id, token)
+			parsed, reachable := makerworld.mwResolveOne(ctx, modelID, instance.id, token)
 			if !reachable {
 				return found, false, true
 			}
@@ -418,7 +551,7 @@ func (makerworld Makerworld) resolvePresigned(modelID string, instances []makerW
 				return found, true, false // one 418 blocks the whole run
 			}
 			if parsed.URL != "" {
-				found = append(found, resolvedFile{name: name, url: parsed.URL})
+				found = append(found, resolvedFile{instanceID: instance.id, name: instance.fileName(), url: parsed.URL})
 			} else {
 				logx.Warnf("[mw-dl] model=%s instance=%s: no URL (HTTP %d, body=%.160s)",
 					modelID, instance.id, parsed.Status, parsed.Body)

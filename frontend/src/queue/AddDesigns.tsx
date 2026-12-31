@@ -1,16 +1,19 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js'
+import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount, untrack } from 'solid-js'
 import { createStore } from 'solid-js/store'
 import { Icon } from '../components/Icon'
-import { PLATFORMS, PLATFORMS_REQUIRING_CREDENTIALS, PLATFORM_LABELS, detectPlatformFromUrl } from '../constants/platforms'
+import { PLATFORMS, PLATFORMS_REQUIRING_CREDENTIALS, PLATFORM_LABELS, SHARED_LINK, detectPlatformFromUrl, isShareLink } from '../constants/platforms'
 import { isNarrow } from '../hooks/useNarrow'
 import { useI18n } from '../i18n/index'
 import { useAuth } from '../services/AuthContext'
 import { api } from '../services/api'
 import { useTheme } from '../ThemeContext'
-import type { DesignID } from '../types'
+import type { DesignID, SharedPreview } from '../types'
 import { isAuthErrorMessage, makeTranslateError } from '../utils/authError'
+import { readPackage } from '../utils/designPackage'
+import type { PackageInfo } from '../utils/designPackage'
 import { errorKey } from '../utils/errorMessage'
 import { formatBytes } from '../utils/format'
+import { PackagePanel, SharedInfo } from './SharedDesign'
 
 /** The first version of a design that starts with uploaded files. */
 const FIRST_VERSION = '1.0'
@@ -32,6 +35,7 @@ export function AddDesigns(props: {
   onOpenSettings: (tab?: string) => void
   onOpenDesign: (id: DesignID) => void
   onSaved: (designId?: DesignID) => void
+  onImported: () => void
   onQueued: (links: { url: string; platform: string }[]) => void
 }) {
   const { translate, lang } = useI18n()
@@ -49,6 +53,9 @@ export function AddDesigns(props: {
   const [known, setKnown] = createStore<Record<string, { name: string; id?: DesignID } | null>>({})
   /** What the server said when it refused a link. */
   const [refused, setRefused] = createStore<Record<string, string | undefined>>({})
+  /** What other MeshDepots said about their share links. */
+  const [shared, setShared] = createStore<Record<string, { design?: SharedPreview; error?: string }>>({})
+  const [packages, setPackages] = createSignal<{ file: File; info: PackageInfo }[]>([])
   const [manual, setManual] = createSignal(false)
   const [files, setFiles] = createSignal<File[]>([])
   const [dragging, setDragging] = createSignal(false)
@@ -87,6 +94,24 @@ export function AddDesigns(props: {
     onCleanup(() => clearTimeout(timer))
   })
 
+  // The same for share links, which only the other server can tell about.
+  createEffect(() => {
+    // An answer is kept only while its link is in the field. The same link later
+    // is asked again: the design may be here by then, or the server back.
+    for (const url of untrack(() => Object.keys(shared))) if (!links().includes(url)) setShared(url, undefined!)
+    const unchecked = links().filter(url => isShareLink(url) && !shared[url])
+    if (unchecked.length === 0) return
+    const timer = setTimeout(() => {
+      for (const url of unchecked) {
+        setShared(url, {})
+        api.previewShared(url)
+          .then(response => setShared(url, { design: response.data }))
+          .catch((failure: unknown) => setShared(url, { error: errorKey(failure) }))
+      }
+    }, 400)
+    onCleanup(() => clearTimeout(timer))
+  })
+
   /**
    * True for a link to a platform this account cannot download from. The queue
    * would take the entry and fail it minutes later, so the import is refused
@@ -96,6 +121,13 @@ export function AddDesigns(props: {
     accountsLoaded() && PLATFORMS_REQUIRING_CREDENTIALS.includes(platform) && !configuredPlatforms().has(platform)
 
   const problemOf = (url: string): Problem | null => {
+    if (isShareLink(url)) {
+      const { design, error } = shared[url] ?? {}
+      const answer = refused[url] ?? error
+      if (answer) return { text: translateError(answer), blocks: !!error }
+      if (design?.existing) return { text: translate('q_link_duplicate', { name: design.existing.name }), blocks: true, designId: design.existing.id }
+      return null
+    }
     const platform = detectPlatformFromUrl(url)
     if (platform === 'manual') return { text: translate('q_link_unknown'), blocks: true }
     if (missingLogin(platform)) return { text: translate('q_link_login', { platform: PLATFORM_LABELS[platform] || platform }), blocks: true, login: true }
@@ -120,7 +152,7 @@ export function AddDesigns(props: {
       setRefused(url, undefined)
       try {
         await api.queueDownload({ source_url: url })
-        queued.push({ url, platform: detectPlatformFromUrl(url) })
+        queued.push({ url, platform: isShareLink(url) ? SHARED_LINK : detectPlatformFromUrl(url) })
       } catch (failure: unknown) {
         const answer = errorKey(failure)
         if (answer.startsWith('error.duplicate_design:')) setKnown(url, current => ({ ...current, name: answer.slice(answer.indexOf(':') + 1) }))
@@ -128,9 +160,11 @@ export function AddDesigns(props: {
       }
     }
     const done = new Set(queued.map(entry => entry.url))
+    // The queue lists a share link in the server's own spelling.
+    const listed = queued.map(entry => ({ ...entry, url: shared[entry.url]?.design?.url ?? entry.url }))
     setText(links().filter(url => !done.has(url)).join('\n'))
     setSubmitting(false)
-    if (queued.length) props.onQueued(queued)
+    if (listed.length) props.onQueued(listed)
   }
 
   const onLinkKey = (event: KeyboardEvent) => {
@@ -144,7 +178,13 @@ export function AddDesigns(props: {
 
   // Added to what is there rather than replacing it, so dropping twice collects
   // instead of starting over. Same name and size counts as the same file.
-  const addFiles = (added: File[]) => {
+  const addFiles = async (chosen: File[]) => {
+    const added: File[] = []
+    for (const file of chosen) {
+      const info = await readPackage(file)
+      if (!info) added.push(file)
+      else setPackages(current => [...current.filter(entry => entry.file.name !== file.name || entry.file.size !== file.size), { file, info }])
+    }
     if (added.length === 0) return
     const existing = new Set(files().map(file => file.name + ':' + file.size))
     setFiles(current => [...current, ...added.filter(file => !existing.has(file.name + ':' + file.size))])
@@ -181,6 +221,21 @@ export function AddDesigns(props: {
         </div>
         <p class="md-q-hint md-muted" id="md-q-hint">{translate('q_links_hint', { platforms: platformNames() })}</p>
         <Show when={emptyError()}><p class="md-q-empty-error" role="alert">{translate('validation.url_required')}</p></Show>
+        <For each={links().filter(isShareLink)}>{url => (
+          <Show when={shared[url]?.design} fallback={
+            <Show when={!shared[url]?.error}><div class="md-q-shared md-muted" role="status">{translate('q_shared_loading')}</div></Show>
+          }>
+            {design => (
+              <div class="md-q-shared">
+                <SharedInfo from={translate('q_shared_from', { host: design().host })} design={{
+                  name: design().name, author: design().author, platform: design().source_platform, version: design().version,
+                  fileCount: design().file_count, sizeBytes: design().size_bytes, imageCount: design().image_count,
+                  hasDescription: design().has_description, hasLicense: design().has_license, cover: design().cover,
+                }} />
+              </div>
+            )}
+          </Show>
+        )}</For>
         <Show when={problems().length}>
           <ul class="md-q-problems" aria-live="polite">
             <For each={problems()}>{entry => (
@@ -207,6 +262,10 @@ export function AddDesigns(props: {
         <span>{translate(dragging() ? 'q_drop_now' : 'q_drop')}</span>
         <button type="button" class={layout() === 'ink' ? 'md-btn' : 'md-q-textlink'} onClick={() => fileInput.click()}>{translate('q_choose_files')}</button>
       </div>
+      <For each={packages()}>{entry => (
+        <PackagePanel file={entry.file} info={entry.info} showToast={props.showToast} onOpenDesign={props.onOpenDesign} onImported={props.onImported}
+          onClose={() => setPackages(current => current.filter(other => other !== entry))} />
+      )}</For>
       <Show when={manual()}>
         <ManualForm files={files()} setFiles={setFiles} onChooseFiles={() => fileInput.click()} showToast={props.showToast}
           onClose={() => { setManual(false); setFiles([]) }} onSaved={props.onSaved} />

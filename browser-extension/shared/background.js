@@ -29,6 +29,7 @@ async function sendToMeshDepot(payload) {
   if (!configuration.instanceUrl || !configuration.apiKey) {
     return { ok: false, error: 'MeshDepot is not set up yet. Open the extension and press Settings.' }
   }
+  if (needsHttps(configuration.instanceUrl)) return { ok: false, error: HTTPS_NEEDED }
 
   try {
     const response = await fetch(configuration.instanceUrl + '/api/v1/imports/browser', {
@@ -180,12 +181,76 @@ async function stopDownload(identifier) {
   }
 }
 
+/**
+ * What the waiting tab says about its import: { waiting, platform }. Asked rather
+ * than remembered, because after a reload of the page nothing waits there any
+ * more, and a download taken away then would be gone for good.
+ */
+async function askWaitingTab(tabIdentifier) {
+  try {
+    return await browser.tabs.sendMessage(tabIdentifier, { kind: 'import-waiting' }) || null
+  } catch (failure) {
+    return null
+  }
+}
+
+function isOnPlatform(platform, address) {
+  try {
+    return platform.hostPattern.test(new URL(address).hostname)
+  } catch (failure) {
+    return false
+  }
+}
+
+/** The tab in front, or null. Its address is only readable on the supported sites. */
+async function tabInFront() {
+  try {
+    const found = await browser.tabs.query({ active: true, lastFocusedWindow: true })
+    return found[0] || null
+  } catch (failure) {
+    return null
+  }
+}
+
+/**
+ * Whether a download comes from the page that is importing. No browser names the
+ * tab a download was started in, so two things stand in for it: the page it was
+ * started from (the referrer) and the tab in front. In doubt it is left alone.
+ */
+async function belongsToImport(item, tabIdentifier, platform) {
+  const front = await tabInFront()
+  // A download link may open a tab of its own, which never gets past loading.
+  const importInFront = !!front && (front.id === tabIdentifier
+    || (front.openerTabId === tabIdentifier && front.status === 'loading'))
+
+  // Some pages withhold where they sent the visitor from, and the files lie on
+  // hosts of their own. Then only the tab in front is left to go by.
+  if (importInFront) return !item.referrer || isOnPlatform(platform, item.referrer)
+
+  // Some sites take a while to start, and another tab may be in front by then.
+  // Another tab of the same site looks alike, and in front it is the likelier one.
+  return !!front && !!item.referrer && isOnPlatform(platform, item.referrer)
+    && !isOnPlatform(platform, front.url || '')
+}
+
 browser.downloads.onCreated.addListener(async item => {
   const tabIdentifier = await armedTab()
   const seenAt = new Date().toLocaleTimeString()
 
   if (tabIdentifier === null) {
     await noteDiagnostics({ lastDownload: seenAt + ' - seen, but no import was waiting' })
+    return
+  }
+
+  const waiting = await askWaitingTab(tabIdentifier)
+  if (!waiting || !waiting.waiting) {
+    await noteDiagnostics({ lastDownload: seenAt + ' - seen, but no import was waiting any more' })
+    if (!waiting) await setArmedTab(null)
+    return
+  }
+  const platform = MESHDEPOT_PLATFORMS.find(candidate => candidate.key === waiting.platform)
+  if (!platform || !await belongsToImport(item, tabIdentifier, platform)) {
+    await noteDiagnostics({ lastDownload: seenAt + ' - seen, but it does not belong to the import' })
     return
   }
 
@@ -269,6 +334,7 @@ function versionVerdict(serverVersion, serverMinVersion) {
 async function checkConnection() {
   const configuration = await settings()
   if (!configuration.instanceUrl) return { ok: false, error: 'No MeshDepot address configured.' }
+  if (needsHttps(configuration.instanceUrl)) return { ok: false, error: HTTPS_NEEDED }
 
   try {
     // The version first and without the key: a server too old to know the import

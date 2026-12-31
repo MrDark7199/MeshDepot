@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -33,7 +34,12 @@ const (
 
 // folderCharacters matches what is replaced in a folder name. The same set the
 // platform importers allow, minus the slash, which separates the segments.
-var folderCharacters = regexp.MustCompile(`[^\w\-. ()]`)
+var folderCharacters = regexp.MustCompile(`[^\p{L}\p{M}\p{N}_\-. ()]`)
+
+// folderRows selects a folder of a version and everything below it. Takes the
+// version, then folder+"/" twice. Not LIKE: "_" and "%" are ordinary characters
+// in a folder name, and LIKE would take "Teile" for "teile".
+const folderRows = "design_file_id = ? AND substr(path || '/', 1, length(?)) = ?"
 
 // ownedVersion reads the design and version of the request and insists the
 // design belongs to the caller - folders are not something a shared design
@@ -95,6 +101,35 @@ func cleanFolderPath(raw string) (string, bool) {
 	}
 	path := strings.Join(segments, "/")
 	if len(path) > maxFolderPathLength {
+		return "", false
+	}
+	return path, true
+}
+
+// folderPath is cleanFolderPath for a folder that may exist already. One that
+// does is taken as it is called: names from a ZIP follow no rule of ours, and a
+// cleaned one would name a folder that is not there.
+func (server *Server) folderPath(fileID int, raw string) (string, bool) {
+	if slices.Contains(foldersOfVersion(server.DB, fileID), raw) {
+		for _, segment := range strings.Split(raw, "/") {
+			if segment == "" || segment == "." || segment == ".." {
+				return "", false
+			}
+		}
+		return raw, true
+	}
+	return cleanFolderPath(raw)
+}
+
+// existingFolder is folderPath for a request about a folder that has to be there.
+func (server *Server) existingFolder(responseWriter http.ResponseWriter, fileID int, raw string) (string, bool) {
+	path, valid := server.folderPath(fileID, raw)
+	if !valid || path == "" {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
+		return "", false
+	}
+	if !slices.Contains(foldersOfVersion(server.DB, fileID), path) {
+		httpx.Error(responseWriter, http.StatusNotFound, "error.not_found")
 		return "", false
 	}
 	return path, true
@@ -162,6 +197,9 @@ func (server *Server) FoldersCreate(responseWriter http.ResponseWriter, request 
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
 		return
 	}
+	if _, ok := server.requireFileVersion(responseWriter, fileID, designID); !ok {
+		return
+	}
 	if _, failure := server.DB.Exec(
 		`INSERT INTO design_file_folders (design_file_id, path) VALUES (?, ?)
 		 ON CONFLICT (design_file_id, path) DO NOTHING`, fileID, path); failure != nil {
@@ -186,13 +224,11 @@ func (server *Server) FoldersDelete(responseWriter http.ResponseWriter, request 
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.invalid_request")
 		return
 	}
-	path, valid := cleanFolderPath(body.Path)
-	if !valid || path == "" {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
+	version, ok := server.requireFileVersion(responseWriter, fileID, designID)
+	if !ok {
 		return
 	}
-
-	version, ok := server.requireFileVersion(responseWriter, fileID, designID)
+	path, ok := server.existingFolder(responseWriter, fileID, body.Path)
 	if !ok {
 		return
 	}
@@ -249,8 +285,8 @@ func (server *Server) FoldersDelete(responseWriter http.ResponseWriter, request 
 	// The rows of the folder and of everything below it: their files now sit
 	// somewhere else, so keeping them would resurrect empty folders.
 	dbutil.ExecLogged(server.DB,
-		"DELETE FROM design_file_folders WHERE design_file_id = ? AND (path = ? OR path LIKE ?)",
-		fileID, path, path+"/%")
+		"DELETE FROM design_file_folders WHERE "+folderRows,
+		fileID, path+"/", path+"/")
 	removeEmptyDir(filepath.Join(versionDir, filepath.FromSlash(path)))
 	httpx.Success(responseWriter, map[string]any{"moved": len(moves)})
 }
@@ -311,8 +347,8 @@ func (server *Server) deleteFolderWithFiles(responseWriter http.ResponseWriter, 
 		coerce.Int(aggregate["cnt"]), coerce.Int(aggregate["total"]), fileID); failure != nil {
 		writeFailed = true
 	}
-	if _, failure := transaction.Exec("DELETE FROM design_file_folders WHERE design_file_id = ? AND (path = ? OR path LIKE ?)",
-		fileID, path, path+"/%"); failure != nil {
+	if _, failure := transaction.Exec("DELETE FROM design_file_folders WHERE "+folderRows,
+		fileID, path+"/", path+"/"); failure != nil {
 		writeFailed = true
 	}
 	if _, failure := transaction.Exec("UPDATE designs SET updated_at = CURRENT_TIMESTAMP WHERE id = ?", designID); failure != nil {
@@ -350,13 +386,13 @@ func (server *Server) EntryMove(responseWriter http.ResponseWriter, request *htt
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.invalid_request")
 		return
 	}
-	folder, valid := cleanFolderPath(body.Folder)
-	if !valid {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
-		return
-	}
 	version, ok := server.requireFileVersion(responseWriter, fileID, designID)
 	if !ok {
+		return
+	}
+	folder, valid := server.folderPath(fileID, body.Folder)
+	if !valid {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
 		return
 	}
 	entry, ok := server.requireEntry(responseWriter, entryID, fileID, designID)
@@ -409,11 +445,18 @@ func (server *Server) FoldersRename(responseWriter http.ResponseWriter, request 
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.invalid_request")
 		return
 	}
-	path, valid := cleanFolderPath(body.Path)
+	version, ok := server.requireFileVersion(responseWriter, fileID, designID)
+	if !ok {
+		return
+	}
+	path, ok := server.existingFolder(responseWriter, fileID, body.Path)
+	if !ok {
+		return
+	}
 	// The new name is one segment: renaming is not moving, and a slash typed into
 	// the field would otherwise quietly file the folder somewhere else.
 	name, nameValid := cleanFolderPath(body.Name)
-	if !valid || path == "" || !nameValid || name == "" || strings.Contains(name, "/") {
+	if !nameValid || name == "" || strings.Contains(name, "/") {
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.folder_name_invalid")
 		return
 	}
@@ -422,13 +465,8 @@ func (server *Server) FoldersRename(responseWriter http.ResponseWriter, request 
 	if parent != "" {
 		target = parent + "/" + name
 	}
-	if strings.EqualFold(target, path) {
+	if target == path {
 		httpx.Success(responseWriter, map[string]any{"path": path})
-		return
-	}
-
-	version, ok := server.requireFileVersion(responseWriter, fileID, designID)
-	if !ok {
 		return
 	}
 	entries, failure := versionEntries(server.DB, fileID)
@@ -475,15 +513,15 @@ func (server *Server) FoldersRename(responseWriter http.ResponseWriter, request 
 	// The folder's own row and those of the folders inside it. Rewritten rather
 	// than dropped, or an empty folder would disappear on being renamed.
 	rows, failure := dbutil.QueryMaps(server.DB,
-		"SELECT id, path FROM design_file_folders WHERE design_file_id = ? AND (path = ? OR path LIKE ?)",
-		fileID, path, path+"/%")
+		"SELECT id, path FROM design_file_folders WHERE "+folderRows,
+		fileID, path+"/", path+"/")
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.internal")
 		return
 	}
 	for _, row := range rows {
 		old := coerce.StringOr(row["path"], "")
-		dbutil.ExecLogged(server.DB, "UPDATE design_file_folders SET path = ? WHERE id = ?",
+		dbutil.ExecLogged(server.DB, "UPDATE OR REPLACE design_file_folders SET path = ? WHERE id = ?",
 			target+strings.TrimPrefix(old, path), coerce.Int(row["id"]))
 	}
 	removeEmptyDir(filepath.Join(versionDir, filepath.FromSlash(path)))

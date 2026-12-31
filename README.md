@@ -18,7 +18,8 @@ sync involved.
 ## At a glance
 
 - **Import by URL** from Thingiverse, Printables, MakerWorld, MyMiniFactory, Cults3D and Thangs -
-  files, cover, gallery, description, tags and author in one paste
+  files, cover, gallery, description, tags and author in one paste, and from Printables and
+  MakerWorld the instructions as well
 - **Or import straight from the site** with the browser extension for Firefox, Chrome and
   Chromium - open a design, press import
 - **Or let a connected account fill the library** - the collections you keep on the platform
@@ -116,7 +117,8 @@ multi-colour print, and for G-code a choice between lines, solid and a heat view
 
 For a sliced file, MeshDepot also reads out what it was sliced with - layer height, temperatures,
 filament use, print time, exposure times - and shows it next to the file. You can see how a
-G-code was set up without opening a slicer.
+G-code was set up without opening a slicer. A **3MF project** from Bambu Studio, OrcaSlicer or
+PrusaSlicer shows its settings too, and its print time and filament use if it was saved sliced.
 
 ![Print settings](docs/images/print-settings.jpg)
 
@@ -161,6 +163,10 @@ Or hand out a **link that needs no account at all**. Whoever opens it sees the d
 download the files, individually or all at once. You decide how many days the link stays alive,
 and you can revoke it at any time; all your links are listed in one place with their expiry date.
 
+If they run a MeshDepot themselves, they can **take the design into their own library**: paste the
+link under *Add designs*, or download the design for MeshDepot on the shared page and add that file
+there. Files, pictures and details come along, your tags, notes and rating do not.
+
 ### For everyone in the house
 
 Multiple users, each with their own library, their own platform accounts and their own storage
@@ -172,6 +178,13 @@ settings or through the `OIDC_` variables in `.env`, and register
 `https://your-address/api/v1/auth/sso/callback` at the provider. Members connect their existing
 account themselves, or get one at the first sign-in if you allow it. Passwords can be switched off
 for members; administrators keep theirs, so a provider that is down locks nobody out for good.
+
+Accounts can be protected with a **second factor**: codes from an authenticator app such as Google
+Authenticator, or **passkeys**, which also sign in on their own, without name and password. Every member
+sets that up in the own settings and gets recovery codes for the day the phone is gone. Admins decide
+under *Sign-in security* which of the two is allowed and whether everyone needs one; sign-ins through
+single sign-on are exempt unless the member wants both. Passkeys need `https` and a host name - at a
+bare IP address browsers do not offer them.
 
 Descriptions and names are **translated for display** when they come in a language you don't read
 - the original stays untouched and is one click away. The interface itself speaks **English and
@@ -214,8 +227,8 @@ echo "APP_KEY=$(openssl rand -base64 32)" >> .env
 docker compose up -d
 ```
 
-Then open **http://your-server:9000** and log in as `admin` / `admin` - the app asks you for a new
-password right away.
+Then open **http://your-server:9000** and choose a name and a password for the administrator.
+Whoever opens the app first does this, so do it right after the start.
 
 This pulls the published image, `ghcr.io/mrdark7199/meshdepot` (linux/amd64). To update:
 
