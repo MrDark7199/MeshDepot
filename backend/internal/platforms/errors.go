@@ -4,7 +4,29 @@ package platforms
 // to write a precise log line when a job fails: "no metadata" (model info not
 // found) vs. "files failed" (model found, but no download succeeded).
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
+
+// lockedErrors are the answers of a platform that is reachable but keeps the
+// model from the account. For a design already in the library that is no failure.
+var lockedErrors = []string{
+	PrintablesRequiresPurchase, PrintablesUnavailable,
+	Cults3DRequiresPurchase,
+	MyMiniFactoryRequiresPurchase, MyMiniFactoryUnavailable,
+}
+
+// SourceLocked reports whether an error message means that the source is closed
+// to this account, rather than that something went wrong on the way.
+func SourceLocked(message string) bool {
+	for _, key := range lockedErrors {
+		if strings.HasPrefix(message, key) {
+			return true
+		}
+	}
+	return false
+}
 
 // FailStage marks in which phase of Download() the error occurred.
 type FailStage int

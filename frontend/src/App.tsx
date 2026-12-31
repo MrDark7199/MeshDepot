@@ -144,7 +144,8 @@ function MainApp() {
   const sync = createSyncProgressStore({
     onJobFinished: job => {
       const name = job.design_name || String(job.design_id)
-      if (job.status === 'failed') notifs.pushSyncError(name, job.error_msg || undefined)
+      if (job.status === 'failed') notifs.pushSyncError(name, makeTranslateError(translate)(job.error_msg) || undefined)
+      else if (job.error_msg) notifs.load()
       else notifs.pushSyncDone(name)
     },
     onAllFinished: () => reloadDesignsSilent(), // silent merge - keeps scroll position

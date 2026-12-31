@@ -7,7 +7,7 @@ export interface PlatformInfo {
 }
 
 export const PLATFORM_INFO: Record<string, PlatformInfo> = {
-  printables: { supportsAutoLogin: true, hasToken: false },
+  printables: { supportsAutoLogin: true, requiresTotpSeed: true, hasToken: false },
   thingiverse: { supportsAutoLogin: false, requiresUsername: true },
   makerworld: { supportsAutoLogin: true, requiresTotpSeed: true, hasToken: false },
   thangs: { supportsAutoLogin: true, hasToken: false },

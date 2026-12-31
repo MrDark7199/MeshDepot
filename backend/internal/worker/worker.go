@@ -300,6 +300,10 @@ func (queueWorker *QueueWorker) process(job Job) {
 		}
 		final := isPermanent(failure.Error()) || job.RetryCount+1 >= MaxRetries
 		queueWorker.logFailure(job, failure, final)
+		if final && job.Kind == jobqueue.KindUpdate && platforms.SourceLocked(failure.Error()) {
+			queueWorker.finishLockedUpdate(job, failure.Error())
+			return
+		}
 		if final {
 			dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='failed', error_msg=?, done_at=CURRENT_TIMESTAMP WHERE id=?", failure.Error(), job.ID)
 			queueWorker.notifyFailed(job, failure.Error())
@@ -312,7 +316,7 @@ func (queueWorker *QueueWorker) process(job Job) {
 	if job.Kind == jobqueue.KindUpdate {
 		designID = job.DesignID
 	}
-	dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='done', progress=100, design_id=?, done_at=CURRENT_TIMESTAMP WHERE id=?", designID, job.ID)
+	dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='done', progress=100, error_msg=NULL, design_id=?, done_at=CURRENT_TIMESTAMP WHERE id=?", designID, job.ID)
 	queueWorker.notifyDone(job, designID)
 	// The platform is answering normally again, so a later isolated hit starts fresh.
 	queueWorker.clearBlockStrikes(job.Platform)
@@ -328,11 +332,47 @@ func (queueWorker *QueueWorker) notifyFailed(job Job, message string) {
 	if job.Kind == jobqueue.KindUpdate {
 		return
 	}
+	// An import is automatic only when the sync tries a failed one again, and that
+	// failure was reported the first time.
+	var automatic int
+	queueWorker.DB.QueryRow("SELECT automatic FROM job_queue WHERE id=?", job.ID).Scan(&automatic)
+	if automatic == 1 {
+		return
+	}
 	// The URL travels along so the digest can drop this again if the member
 	// re-queued it and it succeeded before the summary went out.
 	notify.UserWithReference(queueWorker.DB, job.UserID, "download_failed",
 		"Download failed",
 		readableError(message)+"\n\n"+job.SourceURL, job.SourceURL, nil)
+}
+
+// finishLockedUpdate ends an update check whose source is closed to the account:
+// a purchase or subscription that no longer counts, or a model taken down. The
+// design and its files are untouched, so the check counts as done and leaves a
+// note in the bell instead of a failure on the design. error_msg stays on the
+// row; it is how the frontend tells this from a check that went through.
+//
+// The scheduler asks again every few days, so its checks report a lock only
+// when it is new. A check somebody asked for always gets its answer.
+func (queueWorker *QueueWorker) finishLockedUpdate(job Job, message string) {
+	var automatic int
+	var previous string
+	queueWorker.DB.QueryRow("SELECT automatic FROM job_queue WHERE id=?", job.ID).Scan(&automatic)
+	queueWorker.DB.QueryRow(`SELECT COALESCE(error_msg, '') FROM job_queue
+		WHERE kind='update' AND design_id=? AND id<? AND status='done' ORDER BY id DESC LIMIT 1`,
+		job.DesignID, job.ID).Scan(&previous)
+	dbutil.ExecLogged(queueWorker.DB, "UPDATE job_queue SET status='done', progress=100, error_msg=?, done_at=CURRENT_TIMESTAMP WHERE id=?", message, job.ID)
+	if automatic == 1 && platforms.SourceLocked(previous) {
+		return
+	}
+	name := job.SourceURL
+	var stored string
+	if queueWorker.DB.QueryRow("SELECT name FROM designs WHERE id=?", job.DesignID).Scan(&stored) == nil && stored != "" {
+		name = stored
+	}
+	designReference := job.DesignID
+	notify.User(queueWorker.DB, job.UserID, "sync_update", "No more updates: "+name,
+		"Your saved files stay available. "+readableError(message), &designReference)
 }
 
 func (queueWorker *QueueWorker) notifyDone(job Job, designID int) {

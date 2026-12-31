@@ -11,6 +11,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -48,6 +49,18 @@ var (
 	orderAnyPattern     = regexp.MustCompile(`(?i)/(?:bestellungen|orders|commandes)/\d+`)
 )
 
+// Cults3DRequiresPurchase counts as locked - see SourceLocked.
+const Cults3DRequiresPurchase = "error.cults3d_requires_purchase"
+
+// maxOrdersChecked bounds the search for a model's order: every one is a page
+// load, and the whole browser flow has two minutes.
+const maxOrdersChecked = 10
+
+var (
+	errCults3dNotOrdered = errors.New("the model has no free download and no order in this account")
+	errCults3dChallenge  = errors.New("the model page did not get past the bot check")
+)
+
 type Cults3D struct{ Deps }
 
 type capturedFile struct {
@@ -81,14 +94,13 @@ func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(ste
 	htmlBody, _ := directGet(sourceURL, map[string]string{"User-Agent": cults3dUserAgent})
 	meta := parseCults3dMetadata(string(htmlBody), sourceURL)
 
-	progress("downloading_files", "", 0, 0)
-
 	// Preferred: an ordered model has a ready download URL in the GraphQL API, which
 	// skips the cart detour. The file itself goes through the Firefox resolver, since
 	// rod-Chromium is blocked by Cloudflare during login.
 	var captured []capturedFile
 	if nickname, apiKey := cults3d.cults3dAPICreds(userID); nickname != "" && apiKey != "" {
 		if downloadURL := cults3dOrderDownloadURL(nickname, apiKey, modelSlug); downloadURL != "" {
+			progress("downloading_files", "", 0, 0)
 			cookieJar := cults3d.cults3dCookieJar(userID)
 
 			// Fastest: a direct GET with the cached cookie jar, no browser, for as long as
@@ -110,8 +122,16 @@ func (cults3d Cults3D) Download(sourceURL string, owner Owner, progress func(ste
 
 	// Fallback: the full rod order flow, for un-ordered free models.
 	if len(captured) == 0 {
-		browserFiles, failure := cults3d.browserDownload(username, password, sourceURL)
-		if failure != nil {
+		browserFiles, failure := cults3d.browserDownload(username, password, sourceURL, func() {
+			progress("downloading_files", "", 0, 0)
+		})
+		switch {
+		case errors.Is(failure, errCults3dNotOrdered):
+			return Result{}, FilesError(Cults3DRequiresPurchase + ":This Cults3D model is a paid model that was not " +
+				"bought with your account.")
+		case errors.Is(failure, errCults3dChallenge):
+			return Result{}, FilesError("error.cults3d_captcha:Cults3D did not show the page of the model.")
+		case failure != nil:
 			return Result{}, FilesError("error.cults3d_auth_failed:Could not download files from Cults3D. %s", failure.Error())
 		}
 		captured = browserFiles
@@ -384,7 +404,8 @@ func extractZipFile(tempDir, zipPath string) []DownloadedFile {
 }
 
 // browserDownload runs the full rod flow: login, order and file capture.
-func (cults3d Cults3D) browserDownload(email, password, modelURL string) ([]capturedFile, error) {
+// onOrder is called once the model's own order is open and its files follow.
+func (cults3d Cults3D) browserDownload(email, password, modelURL string, onOrder func()) ([]capturedFile, error) {
 	if cults3d.Browser == nil {
 		return nil, fmt.Errorf("browser unavailable")
 	}
@@ -459,6 +480,7 @@ func (cults3d Cults3D) browserDownload(email, password, modelURL string) ([]capt
 		if failure := cults3dOrderFlow(page, modelURL); failure != nil {
 			return failure
 		}
+		onOrder()
 		cults3dFetchDownloadLinks(page)
 		// Wait for downloads in progress.
 		time.Sleep(4 * time.Second)
@@ -510,7 +532,9 @@ func cults3dLogin(page *rod.Page, email, password string) error {
 	return nil
 }
 
-// cults3dOrderFlow ensures a free order exists and opens the order page.
+// cults3dOrderFlow opens the order page of this model and places a free order
+// first where the model allows one. The page it ends on is always an order of
+// this model: any other order would put foreign files into the design.
 func cults3dOrderFlow(page *rod.Page, modelURL string) error {
 	slug := ""
 	if parsed, failure := url.Parse(modelURL); failure == nil {
@@ -522,6 +546,14 @@ func cults3dOrderFlow(page *rod.Page, modelURL string) error {
 	}
 	_ = page.WaitLoad()
 	dismissCults3dCookies(page)
+	// A blocked page has no buttons either and would pass for a paid model.
+	blocked, failure := cults3dChallenged(page)
+	if failure != nil {
+		return failure
+	}
+	if blocked {
+		return errCults3dChallenge
+	}
 
 	if existing := findOrderLinks(page); len(existing) > 0 {
 		_ = page.Navigate(existing[0])
@@ -536,18 +568,25 @@ func cults3dOrderFlow(page *rod.Page, modelURL string) error {
 		cartGetURL := absCults3d(openPriced)
 		// Remove the "new" segment for the POST.
 		cartPostURL := regexp.MustCompile(`(?i)/(new|neu|nouveau|nuevo|novo|nuovo|novyi|yeni)(?:[?]|$)`).ReplaceAllString(cartGetURL, "")
+		ordersBefore := cults3dOrders(page)
 		_ = page.Navigate(cartGetURL)
 		_ = page.WaitLoad()
 		dismissCults3dCookies(page)
 		csrfToken := cults3dCSRF(page)
-		orderURL := cults3dCartPost(page, cartPostURL, csrfToken)
-		if orderURL == "" {
-			orderURL = cults3dLatestOrder(page)
-		}
-		if orderURL != "" {
-			_ = page.Navigate(orderURL)
+		cults3dCartPost(page, cartPostURL, csrfToken)
+		// The one order that was not there before is the one just placed. Several mean
+		// that the first look at the list failed, and then none can be trusted.
+		placed := slices.DeleteFunc(cults3dOrders(page), func(order string) bool {
+			return slices.Contains(ordersBefore, order)
+		})
+		if len(placed) == 1 {
+			_ = page.Navigate(placed[0])
 			_ = page.WaitLoad()
 			dismissCults3dCookies(page)
+			return nil
+		}
+		if !openCults3dOrderOf(page, slug) {
+			return errCults3dNotOrdered
 		}
 	case freeOrder != "":
 		_ = page.Navigate(absCults3d(freeOrder))
@@ -558,12 +597,8 @@ func cults3dOrderFlow(page *rod.Page, modelURL string) error {
 		_ = page.WaitLoad()
 		dismissCults3dCookies(page)
 		if info, failure := page.Info(); failure != nil || !orderAnyPattern.MatchString(info.URL) {
-			if latest := cults3dLatestOrder(page); latest != "" {
-				_ = page.Navigate(latest)
-				_ = page.WaitLoad()
-				dismissCults3dCookies(page)
-			} else {
-				return fmt.Errorf("purchase - model requires purchase (no free download action found)")
+			if !openCults3dOrderOf(page, slug) {
+				return errCults3dNotOrdered
 			}
 		}
 	}
@@ -580,6 +615,17 @@ func cults3dFetchDownloadLinks(page *rod.Page) {
 			time.Sleep(2 * time.Second)
 		}
 	}
+}
+
+// cults3dChallenged asks for the variable the bot check itself sets. The title
+// would not do: a model can be called "Just a moment", and every hit counts
+// towards pausing Cults3D for all accounts.
+func cults3dChallenged(page *rod.Page) (bool, error) {
+	evalResult, failure := page.Eval(`() => typeof window._cf_chl_opt !== 'undefined'`)
+	if failure != nil {
+		return false, failure
+	}
+	return evalResult.Value.Bool(), nil
 }
 
 func dismissCults3dCookies(page *rod.Page) {
@@ -630,11 +676,11 @@ func cults3dCSRF(page *rod.Page) string {
 	return evalResult.Value.Str()
 }
 
-// cults3dCartPost posts the cart with amount 0 and returns the order URL.
-func cults3dCartPost(page *rod.Page, cartPostURL, csrfToken string) string {
+// cults3dCartPost posts the cart with amount 0.
+func cults3dCartPost(page *rod.Page, cartPostURL, csrfToken string) {
 	cookies, failure := page.Cookies([]string{})
 	if failure != nil {
-		return ""
+		return
 	}
 	var cookiePairs []string
 	for _, cookie := range cookies {
@@ -653,19 +699,35 @@ func cults3dCartPost(page *rod.Page, cartPostURL, csrfToken string) string {
 		"Cookie":       strings.Join(cookiePairs, "; "),
 		"Referer":      cartPostURL,
 	})
-	return ""
 }
 
-func cults3dLatestOrder(page *rod.Page) string {
+// cults3dOrders lists the order pages of the account, newest first.
+func cults3dOrders(page *rod.Page) []string {
 	_ = page.Navigate("https://cults3d.com/en/orders")
 	_ = page.WaitLoad()
 	dismissCults3dCookies(page)
-	for _, link := range allPageLinks(page) {
-		if parsed, failure := url.Parse(link); failure == nil && orderAnyPattern.MatchString(parsed.Path) {
-			return link
+	return uniqueStrings(findOrderLinks(page))
+}
+
+// openCults3dOrderOf opens the order that links to the model with this slug and
+// reports whether there is one.
+func openCults3dOrderOf(page *rod.Page, slug string) bool {
+	orders := cults3dOrders(page)
+	if len(orders) > maxOrdersChecked {
+		orders = orders[:maxOrdersChecked]
+	}
+	for _, order := range orders {
+		_ = page.Navigate(order)
+		_ = page.WaitLoad()
+		dismissCults3dCookies(page)
+		for _, link := range allPageLinks(page) {
+			parsed, failure := url.Parse(link)
+			if failure == nil && slug != "" && filepath.Base(strings.TrimRight(parsed.Path, "/")) == slug {
+				return true
+			}
 		}
 	}
-	return ""
+	return false
 }
 
 func absCults3d(href string) string {

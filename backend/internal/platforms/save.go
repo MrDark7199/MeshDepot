@@ -334,6 +334,23 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 	if newBlobCount == 0 {
 		return false, "", 0, nil // unchanged
 	}
+	// A file that failed to load is still on the platform, so the new version keeps
+	// the copy it has. Left out it would stay gone: its content is known from the
+	// old version, and no later sync would count it as new.
+	for _, name := range result.Missing {
+		kept := syncEntry{relativePath: sanitizeRel(name)}
+		if db.QueryRow(
+			`SELECT dfe.filename, dfe.blob_hash, dfe.file_hash, dfe.size_bytes FROM design_file_entries dfe
+			 JOIN design_files df ON df.id = dfe.design_file_id
+			 WHERE df.design_id = ? AND df.is_current = 1 AND dfe.relative_path = ?`, designID, kept.relativePath).
+			Scan(&kept.filename, &kept.blobHash, &kept.contentHash, &kept.size) != nil || kept.blobHash == "" {
+			continue // never stored, so a later sync finds it new
+		}
+		kept.blobPath = owner.Layout.Blob(kept.blobHash)
+		if _, failure := os.Stat(kept.blobPath); failure == nil {
+			entries = append(entries, kept)
+		}
+	}
 
 	// One transaction. Written piecemeal, a failure between the statements left the
 	// design with no current version at all, or with a version listing no files.

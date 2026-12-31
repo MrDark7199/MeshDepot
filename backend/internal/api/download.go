@@ -189,7 +189,7 @@ func (server *Server) DownloadRetry(responseWriter http.ResponseWriter, request 
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, errorKey)
 		return
 	}
-	dbutil.ExecLogged(server.DB, "UPDATE job_queue SET status='pending', error_msg=NULL, done_at=NULL, retry_count=0, progress=0 WHERE id = ? AND user_id = ?", id, currentUserID)
+	dbutil.ExecLogged(server.DB, "UPDATE job_queue SET status='pending', automatic=0, error_msg=NULL, done_at=NULL, retry_count=0, progress=0 WHERE id = ? AND user_id = ?", id, currentUserID)
 	httpx.SuccessMessage(responseWriter, map[string]any{"queue_id": id, "status": "pending"}, "Retrying download")
 }
 

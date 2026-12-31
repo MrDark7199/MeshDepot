@@ -121,7 +121,7 @@ var All = []Platform{
 	{Name: "printables", Label: "Printables", Domain: "printables.com", NeedsCredentials: true, TokenExpiry: "+28 days",
 		newDownloader: func(deps Deps) Downloader { return Printables{deps} },
 		autoLogin: func(_ Deps, credentials Credentials) string {
-			return autoLoginPrintables(credentials.Email, credentials.Password)
+			return autoLoginPrintables(credentials.Email, credentials.Password, credentials.TOTP)
 		}},
 	{Name: "makerworld", Label: "MakerWorld", Domain: "makerworld.com", NeedsCredentials: true, TokenExpiry: "+85 days",
 		newDownloader: func(deps Deps) Downloader { return Makerworld{deps} },
@@ -205,6 +205,7 @@ type Result struct {
 	SourceID    string
 	CoverPath   string
 	Files       []DownloadedFile
+	Missing     []string // files the platform lists that could not be loaded this time
 	Tags        []string
 	AllImages   []string // image paths staged in the user's temp directory; SaveDownload/AddImages move them into the design
 }

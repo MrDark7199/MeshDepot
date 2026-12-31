@@ -125,6 +125,15 @@ export function createSyncProgressStore(deps: SyncProgressDeps) {
             delete next[designId]
             return next
           })
+          // Nothing was updated, so no tick either: the server left a note in the bell.
+          if (job.status === 'done' && job.error_msg) {
+            setStatusMap(prev => {
+              const next = { ...prev }
+              delete next[designId]
+              return next
+            })
+            continue
+          }
           // Only the green tick is transient; a failure waits for the next attempt.
           if (job.status !== 'failed') {
             setTimeout(() => {

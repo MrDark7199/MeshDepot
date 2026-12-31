@@ -273,6 +273,7 @@ export interface SyncJob {
   current_step?: string | null
   step_current?: number | null
   step_total?: number | null
+  /** On a `done` job: the source is closed to this account, the design is untouched. */
   error_msg?: string
 }
 
