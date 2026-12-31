@@ -21,6 +21,11 @@
 .md-settings-narrow { max-width: 400px; }
 .md-settings-group { min-width: 0; margin: 0; padding: 0; border: 0; }
 .md-settings-result { margin-top: 16px; }
+.md-settings-save:not(:last-child) { margin-bottom: 32px; }
+.md-sso-note { margin-bottom: 16px; }
+.md-sso-state { margin: 0 0 16px; overflow-wrap: anywhere; }
+.md-settings-narrow.md-sso-password { margin-bottom: 0; }
+.md-btn.md-sso-forget { margin: -8px 0 12px; padding: 0; }
 .md-settings-result:not(:has(*)) { display: none; }
 .md-settings-user { display: flex; align-items: center; gap: 12px; }
 .md-settings-user > div:last-child { min-width: 0; }

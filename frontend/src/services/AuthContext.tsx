@@ -4,6 +4,7 @@ import { useI18n } from '../i18n/index'
 import { applyCustomCss } from '../utils/customCss'
 import { setDateFormat } from '../utils/datetime'
 import type { User } from '../types'
+import { ssoReturn } from '../utils/ssoReturn'
 
 interface AuthCtx {
   user: () => User | null
@@ -56,6 +57,14 @@ export function AuthProvider(props: { children: JSX.Element }) {
     storage?.setItem('meshdepot_user', JSON.stringify(next))
   }
 
+  // Back from the single sign-on provider: the session is new, and what is cached
+  // may belong to whoever was here before.
+  const { signedIn } = ssoReturn
+  if (signedIn) {
+    localStorage.removeItem('meshdepot_user')
+    sessionStorage.removeItem('meshdepot_user')
+  }
+
   const stored = localStorage.getItem('meshdepot_user') || sessionStorage.getItem('meshdepot_user')
   if (stored) {
     try {
@@ -68,7 +77,18 @@ export function AuthProvider(props: { children: JSX.Element }) {
       setDateFormat(cached.date_format)
     } catch {}
   }
-  setLoading(false)
+  if (signedIn) {
+    api.me()
+      .then(response => {
+        const storage = signedIn === 'remember' ? localStorage : sessionStorage
+        storage.setItem('meshdepot_user', JSON.stringify(response.data))
+        updateUser(response.data)
+      })
+      .catch(() => { ssoReturn.error = 'error.sso_failed' })
+      .finally(() => setLoading(false))
+  } else {
+    setLoading(false)
+  }
 
   // The cached copy above is only for instant render. Revalidate against the
   // server so changes made in a previous session (avatar, name, language, admin

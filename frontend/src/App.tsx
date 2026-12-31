@@ -27,6 +27,7 @@ import { Toast } from './components/Toast'
 import { globalStyles } from './styles/globalStyles'
 import { makeTranslateError } from './utils/authError'
 import { isNarrow } from './hooks/useNarrow'
+import { ssoReturn } from './utils/ssoReturn'
 import { guardClose, isFormDirty } from './utils/unsavedChanges'
 
 /** Base interval of the single background-poll ticker (see the onMount loop in MainApp). */
@@ -392,6 +393,15 @@ function MainApp() {
     // On a phone the entry matters even then: it leads back to the list of tabs.
     if (!isOpen || isNarrow()) history.pushState({ view: 'settings' }, '', window.location.pathname)
   }
+
+  // Back from connecting the account at the provider: to where it was started,
+  // which also says why when it did not work.
+  onMount(() => {
+    if (!ssoReturn.linked && !ssoReturn.error) return
+    openSettings('password')
+    if (ssoReturn.linked) showToast(translate('set_sso_linked'))
+    ssoReturn.linked = false
+  })
 
   // A platform account can only be added in the settings, so its state is read
   // again on the way out of them.

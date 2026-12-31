@@ -23,6 +23,10 @@ type Auth struct {
 	pending  *ttlStore // totp_pending:{token} -> userID
 	setup    *ttlStore // totp_setup:{userID}  -> secret
 	used     *ttlStore // totp_used:{userID}:{code} -> "1"
+	// PasswordLoginAllowed says whether members may sign in with a password while
+	// single sign-on is on. Administrators always may: somebody has to get in when
+	// the provider is down. nil allows everyone.
+	PasswordLoginAllowed func() bool
 }
 
 func New(db *sql.DB, cryptoHelper *crypto.Crypto, secureCookies bool) *Auth {
@@ -170,6 +174,12 @@ func (service *Auth) Login(responseWriter http.ResponseWriter, request *http.Req
 	var user userRow
 	matched := false
 	for _, candidate := range candidates {
+		// An account made by single sign-on has no password. Its check takes as long as
+		// any other, so the time does not tell which accounts those are.
+		if candidate.hash == "" {
+			VerifyDummyPassword(body.Password)
+			continue
+		}
 		if VerifyPassword(candidate.hash, body.Password) {
 			user, matched = candidate, true
 			break
@@ -186,6 +196,10 @@ func (service *Auth) Login(responseWriter http.ResponseWriter, request *http.Req
 	// of the members.
 	if user.state != "active" {
 		httpx.Error(responseWriter, http.StatusForbidden, "error.account_deactivated")
+		return
+	}
+	if user.admin != 1 && service.PasswordLoginAllowed != nil && !service.PasswordLoginAllowed() {
+		httpx.Error(responseWriter, http.StatusForbidden, "error.password_login_disabled")
 		return
 	}
 

@@ -4,7 +4,7 @@ info:
   version: 1.0.0
   description: >
     REST API for MeshDepot - a self-hosted 3D design library manager.
-    All endpoints (except `/health`, `/auth/login`, `/auth/totp/verify`,
+    All endpoints (except `/health`, `/auth/login`, `/auth/sso…`, `/auth/totp/verify`,
     and `/users/{id}/avatar` GET) require an authenticated session cookie.
     Admin endpoints additionally require the session user to have admin privileges.
 
@@ -29,6 +29,21 @@ tags:
 
 components:
   schemas:
+    SSOSettings:
+      type: object
+      properties:
+        enabled:          { type: boolean }
+        name:             { type: string, description: 'Label of the button on the sign-in page, default "SSO"' }
+        issuer:           { type: string, example: 'https://id.example.com', description: The provider's issuer; its discovery address is accepted too }
+        client_id:        { type: string }
+        client_secret:    { type: string, description: '"***" on read when one is stored, and on write it means "keep it". Empty for a public client.' }
+        auto_create:      { type: boolean, description: Give everyone the provider lets through an account }
+        link_by_email:    { type: boolean, description: Connect a first sign-in to the account with the same verified address }
+        admin_group:      { type: string, description: Members of this group are administrators; empty switches it off }
+        group_claim:      { type: string, default: groups, description: 'Claim holding the groups, or a path such as "realm_access.roles"' }
+        password_login:   { type: boolean, description: Whether members may still use a password. Administrators always may. }
+        from_environment: { type: boolean, readOnly: true, description: The connection comes from OIDC_* variables and cannot be changed here }
+        redirect_url:     { type: string, readOnly: true, description: To be registered at the provider }
     MailSettings:
       type: object
       properties:
@@ -344,8 +359,55 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: >
+            The account is deactivated, or passwords are switched off for members
+            (error.password_login_disabled)
         '429':
           description: Too many failed attempts
+
+  /auth/sso:
+    get:
+      tags: [Auth]
+      summary: What the sign-in page offers
+      security: []
+      responses:
+        '200':
+          description: Whether single sign-on is on
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:        { type: boolean }
+                  name:           { type: string }
+                  password_login: { type: boolean, description: false when only administrators may use a password }
+  /auth/sso/login:
+    get:
+      tags: [Auth]
+      summary: Sign in through the provider
+      description: >
+        For the browser itself, not for an API call. The outcome comes back as
+        ?sso=session, ?sso=remember or ?sso_error=<key> on the start page.
+      security: []
+      parameters:
+        - { name: remember, in: query, schema: { type: string, enum: ['1'] }, description: Stay signed in }
+      responses:
+        '303':
+          description: To the provider, or back to the start page when it cannot be reached
+  /auth/sso/callback:
+    get:
+      tags: [Auth]
+      summary: Where the provider sends the browser back to
+      description: Register this address at the provider. It only accepts the browser that started the sign-in.
+      security: []
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: code, in: query, schema: { type: string } }
+        - { name: error, in: query, schema: { type: string } }
+      responses:
+        '303':
+          description: To the start page, signed in or with ?sso_error=<key>
 
   /auth/totp/verify:
     post:
@@ -1967,6 +2029,61 @@ paths:
                         design_id:   { type: string }
                         design_name: { type: string }
 
+  /users/{id}/sso:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    get:
+      tags: [Users]
+      summary: The own account's single sign-on connection
+      responses:
+        '200':
+          description: The connection
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled:      { type: boolean, description: Whether single sign-on is on at all }
+                  name:         { type: string }
+                  linked:       { type: boolean }
+                  email:        { type: string, description: As the provider names it }
+                  linked_at:    { type: string }
+                  has_password: { type: boolean, description: false for an account made by a sign-in }
+                  can_unlink:   { type: boolean, description: false when it is the only way in }
+    post:
+      tags: [Users]
+      summary: Start connecting the own account
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: { type: string, description: The current password, when the account has one }
+      responses:
+        '200':
+          description: The address to send the browser to
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url: { type: string }
+        '409':
+          description: Single sign-on is off
+        '422':
+          description: Wrong password
+        '502':
+          description: The provider cannot be reached
+    delete:
+      tags: [Users]
+      summary: Remove the connection
+      responses:
+        '200':
+          description: Removed
+        '409':
+          description: It is the only way into the account (error.sso_only_way_in)
+
   /users/{id}/profile:
     parameters:
       - { name: id, in: path, required: true, schema: { type: string } }
@@ -2447,6 +2564,60 @@ paths:
                   newer:   { type: boolean, description: latest is a later version than current }
                   url:     { type: string, description: Release page on GitHub }
 
+  /admin/sso:
+    get:
+      tags: [Admin]
+      summary: Get the single sign-on configuration
+      description: The stored client secret is replaced by a placeholder and never returned.
+      responses:
+        '200':
+          description: Single sign-on settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSOSettings'
+    put:
+      tags: [Admin]
+      summary: Save the single sign-on configuration
+      description: >
+        While the connection comes from the environment, only the rules about
+        accounts and passwords are written.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SSOSettings'
+      responses:
+        '200':
+          description: The saved settings
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SSOSettings'
+        '409':
+          description: No administrator has a password to get in with (error.last_password_admin)
+        '422':
+          description: Incomplete configuration or invalid issuer
+  /admin/sso/test:
+    post:
+      tags: [Admin]
+      summary: Ask the provider at the supplied issuer to describe itself
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SSOSettings'
+      responses:
+        '200':
+          description: Outcome of the attempt
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:     { type: boolean }
+                  error:  { type: string }
+                  detail: { type: string }
   /admin/mail:
     get:
       tags: [Admin]

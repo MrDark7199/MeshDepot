@@ -79,6 +79,13 @@ services:
       # Empty means "no CORS headers at all", which is correct when the SPA is
       # served from the same origin as the API - the normal case.
       - APP_URL=${APP_URL:-}
+      # Default empty. Single sign-on through an OpenID Connect provider. Can be
+      # set up in the server settings instead; with OIDC_ISSUER set, the
+      # connection comes from here and the settings show it read-only.
+      - OIDC_ISSUER=${OIDC_ISSUER:-}
+      - OIDC_CLIENT_ID=${OIDC_CLIENT_ID:-}
+      - OIDC_CLIENT_SECRET=${OIDC_CLIENT_SECRET:-}
+      - OIDC_NAME=${OIDC_NAME:-}
 
       # - Optional: operations ------------------------
       # none | error | warning | info | all. Set to `error` here for production

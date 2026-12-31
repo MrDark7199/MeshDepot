@@ -74,7 +74,7 @@ func TestInitSchemaCreatesEveryTable(t *testing.T) {
 	database := newTestDatabase(t)
 
 	for _, table := range []string{
-		"users", "sessions", "tags", "designs", "design_tags", "design_files",
+		"users", "sessions", "sso_identities", "tags", "designs", "design_tags", "design_files",
 		"design_file_entries", "design_images", "collections", "design_collections",
 		"design_shares", "design_sync_log", "platform_accounts", "job_queue",
 		"notification_prefs", "notifications", "file_blobs",

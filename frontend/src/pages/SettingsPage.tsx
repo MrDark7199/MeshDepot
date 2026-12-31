@@ -14,6 +14,7 @@ import { TabStats } from '../components/account/TabStats'
 import { TabSync } from '../components/account/TabSync'
 import { TabInfo } from '../components/server/TabInfo'
 import { TabMail } from '../components/server/TabMail'
+import { TabSso } from '../components/server/TabSso'
 import { TabStats as TabServerStats } from '../components/server/TabStats'
 import { TabSync as TabServerSync } from '../components/server/TabSync'
 import { TabTranslation } from '../components/server/TabTranslation'
@@ -41,7 +42,7 @@ export function SettingsPage(props: SettingsPageProps) {
   type Tab = { key: string; label: string; page: () => JSX.Element }
   const account: Tab[] = [
     { key: 'account', label: 'section_account', page: () => <TabAccount user={props.user} translate={translate} showToast={toast} onUserUpdate={update} /> },
-    { key: 'password', label: 'section_password', page: () => <TabPassword user={props.user} translate={translate} showToast={toast} /> },
+    { key: 'password', label: 'set_tab_signin', page: () => <TabPassword user={props.user} translate={translate} showToast={toast} /> },
     { key: 'appearance', label: 'section_appearance', page: () => <TabAppearance user={props.user} translate={translate} showToast={toast} onUserUpdate={update} /> },
     { key: 'stats', label: 'section_stats', page: () => <TabStats user={props.user} translate={translate} /> },
     { key: 'platforms', label: 'set_tab_platforms', page: () => <TabPlatforms user={props.user} translate={translate} showToast={toast} /> },
@@ -55,6 +56,7 @@ export function SettingsPage(props: SettingsPageProps) {
     { key: 'server-stats', label: 'admin_tab_stats', page: () => <TabServerStats /> },
     { key: 'server-users', label: 'admin_tab_users', page: () => <TabUsers showToast={toast} /> },
     { key: 'server-settings', label: 'admin_tab_settings', page: () => <TabServerSync showToast={toast} /> },
+    { key: 'server-sso', label: 'set_sso', page: () => <TabSso showToast={toast} /> },
     { key: 'server-mail', label: 'set_tab_mail', page: () => <TabMail showToast={toast} /> },
     { key: 'server-translation', label: 'admin_tab_translation', page: () => <TabTranslation showToast={toast} /> },
     // Last on purpose: nothing here is set or changed, it is only looked up.

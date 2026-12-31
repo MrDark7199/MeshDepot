@@ -58,6 +58,26 @@ CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions (expires_at);
 -- user_id; ohne diesen Index ist das ein Full Table Scan.
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions (user_id);
 
+-- Who an account is at the single sign-on provider. subject is the provider's
+-- own identifier, which stays when the name or the address changes. An account
+-- made by a sign-in has an empty users.hash, which no password matches.
+CREATE TABLE IF NOT EXISTS sso_identities (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER NOT NULL,
+    issuer         TEXT    NOT NULL,
+    subject        TEXT    NOT NULL,
+    -- As the provider last named it, only to show which account is connected.
+    email          TEXT    NOT NULL DEFAULT '',
+    -- 1 while users.admin was granted by the provider's group, so that leaving
+    -- the group takes back exactly that and no role given here.
+    admin_by_group INTEGER NOT NULL DEFAULT 0,
+    created_at     TEXT    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_login_at  TEXT    DEFAULT NULL,
+    UNIQUE (issuer, subject),
+    UNIQUE (user_id, issuer),
+    FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS tags (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id    INTEGER NOT NULL,

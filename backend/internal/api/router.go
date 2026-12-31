@@ -28,6 +28,9 @@ func (server *Server) Router() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/totp/disable", server.Auth.TotpDisable)
 	mux.HandleFunc("POST /api/v1/auth/logout", server.Auth.Logout)
 	mux.HandleFunc("GET /api/v1/auth/me", server.Auth.Me)
+	mux.HandleFunc("GET /api/v1/auth/sso", server.SSOInfo)
+	mux.HandleFunc("GET /api/v1/auth/sso/login", server.SSOLogin)
+	mux.HandleFunc("GET /api/v1/auth/sso/callback", server.SSOCallback)
 
 	// - Tags (session-protected) -
 	mux.Handle("GET /api/v1/tags", server.Auth.Require(http.HandlerFunc(server.TagsIndex)))
@@ -138,6 +141,9 @@ func (server *Server) Router() http.Handler {
 
 	// - Users -
 	mux.Handle("GET /api/v1/users/search", server.Auth.Require(http.HandlerFunc(server.UsersSearch)))
+	mux.Handle("GET /api/v1/users/{id}/sso", server.Auth.Require(http.HandlerFunc(server.UsersSSO)))
+	mux.Handle("POST /api/v1/users/{id}/sso", server.Auth.Require(http.HandlerFunc(server.UsersLinkSSO)))
+	mux.Handle("DELETE /api/v1/users/{id}/sso", server.Auth.Require(http.HandlerFunc(server.UsersUnlinkSSO)))
 	mux.Handle("PUT /api/v1/users/{id}/profile", server.Auth.Require(http.HandlerFunc(server.UsersUpdateProfile)))
 	mux.HandleFunc("GET /api/v1/users/{id}/avatar", server.UsersServeAvatar) // public
 	mux.Handle("POST /api/v1/users/{id}/avatar", server.Auth.Require(http.HandlerFunc(server.UsersUploadAvatar)))
@@ -169,6 +175,9 @@ func (server *Server) Router() http.Handler {
 	mux.Handle("POST /api/v1/admin/translations/backfill", server.Auth.RequireAdmin(http.HandlerFunc(server.RunTranslationBackfill)))
 	mux.Handle("GET /api/v1/admin/settings", server.Auth.RequireAdmin(http.HandlerFunc(server.GetSettings)))
 	mux.Handle("PUT /api/v1/admin/settings", server.Auth.RequireAdmin(http.HandlerFunc(server.SaveSettings)))
+	mux.Handle("GET /api/v1/admin/sso", server.Auth.RequireAdmin(http.HandlerFunc(server.GetSSOSettings)))
+	mux.Handle("PUT /api/v1/admin/sso", server.Auth.RequireAdmin(http.HandlerFunc(server.SaveSSOSettings)))
+	mux.Handle("POST /api/v1/admin/sso/test", server.Auth.RequireAdmin(http.HandlerFunc(server.TestSSOSettings)))
 	mux.Handle("GET /api/v1/admin/mail", server.Auth.RequireAdmin(http.HandlerFunc(server.GetMailSettings)))
 	mux.Handle("PUT /api/v1/admin/mail", server.Auth.RequireAdmin(http.HandlerFunc(server.SaveMailSettings)))
 	mux.Handle("POST /api/v1/admin/mail/test", server.Auth.RequireAdmin(http.HandlerFunc(server.TestMailSettings)))

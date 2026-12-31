@@ -22,6 +22,7 @@ import (
 	"meshdepot/internal/queuestate"
 	"meshdepot/internal/quota"
 	"meshdepot/internal/scheduler"
+	"meshdepot/internal/sso"
 	"meshdepot/internal/translate"
 	"meshdepot/internal/version"
 )
@@ -161,6 +162,9 @@ func (server *Server) AdminUpdate(responseWriter http.ResponseWriter, request *h
 		}
 		assignments = append(assignments, "admin = ?")
 		args = append(args, coerce.Int(value))
+		// A role changed by hand is no longer the provider's group's to take back.
+		dbutil.ExecLogged(server.DB, `UPDATE sso_identities SET admin_by_group = 0
+			WHERE user_id = ? AND (SELECT admin FROM users WHERE id = ?) != ?`, id, id, coerce.Int(value))
 	}
 	if value, ok := body["must_change_password"]; ok {
 		assignments = append(assignments, "must_change_password = ?")
@@ -601,13 +605,20 @@ func (server *Server) RunLibrarySync(responseWriter http.ResponseWriter, request
 
 func (server *Server) guardLastAdmin(responseWriter http.ResponseWriter, targetID int) bool {
 	var isAdmin int
-	if server.DB.QueryRow("SELECT admin FROM users WHERE id = ? LIMIT 1", targetID).Scan(&isAdmin) != nil || isAdmin != 1 {
+	var hash string
+	if server.DB.QueryRow("SELECT admin, hash FROM users WHERE id = ? LIMIT 1", targetID).Scan(&isAdmin, &hash) != nil || isAdmin != 1 {
 		return true
 	}
 	var count int
 	server.DB.QueryRow("SELECT COUNT(*) FROM users WHERE admin = 1 AND state = 'active'").Scan(&count)
 	if count <= 1 {
 		httpx.Error(responseWriter, http.StatusConflict, "error.last_admin")
+		return false
+	}
+	// The others may all depend on the single sign-on provider, and nobody could
+	// repair the connection to one that is down.
+	if hash != "" && sso.OtherPasswordAdmins(server.DB, targetID) == 0 {
+		httpx.Error(responseWriter, http.StatusConflict, "error.last_password_admin")
 		return false
 	}
 	return true

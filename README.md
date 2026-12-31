@@ -166,6 +166,13 @@ and you can revoke it at any time; all your links are listed in one place with t
 Multiple users, each with their own library, their own platform accounts and their own storage
 quota. Admins get a panel for users, server-wide settings and storage.
 
+Already running an identity provider? **Single sign-on** works with anything that speaks OpenID
+Connect: Authentik, Authelia, Keycloak, Pocket ID, Zitadel and others. Set it up in the server
+settings or through the `OIDC_` variables in `.env`, and register
+`https://your-address/api/v1/auth/sso/callback` at the provider. Members connect their existing
+account themselves, or get one at the first sign-in if you allow it. Passwords can be switched off
+for members; administrators keep theirs, so a provider that is down locks nobody out for good.
+
 Descriptions and names are **translated for display** when they come in a language you don't read
 - the original stays untouched and is one click away. The interface itself speaks **English and
 German**.
