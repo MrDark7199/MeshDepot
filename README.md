@@ -230,7 +230,8 @@ proxy in front of it - Caddy, nginx, Traefik, whatever you already run - and fli
 that tell MeshDepot it is behind one. Nothing has to be built differently for it.
 
 Everything the app owns lives in a single volume: the database, your files, the pictures. Back up
-that one volume and you have backed up everything.
+that one volume and you have backed up everything. To keep it in a directory of your own, set
+`MESHDEPOT_DATA` in `.env` to its absolute path before the first start.
 
 > Platform credentials are stored **encrypted**, with a key derived per user. They are used to
 > download on your behalf and for nothing else.
