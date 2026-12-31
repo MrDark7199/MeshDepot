@@ -51,6 +51,38 @@ func EnqueueImport(database *sql.DB, userID int, sourceURL, platform string) (in
 	return int(id), nil
 }
 
+// EnqueueSyncedImport is EnqueueImport for the library sync, which comes across
+// the same design on every run. One that failed before is tried again, since a
+// paid design may have been bought in the meantime, but in its old row and
+// marked automatic: the member already knows about it.
+func EnqueueSyncedImport(database *sql.DB, userID int, sourceURL, platform string) (int, error) {
+	found, known := dbutil.Exists(database,
+		"SELECT id FROM job_queue WHERE kind = 'import' AND user_id = ? AND source_url = ? AND status IN ('pending','running') LIMIT 1",
+		userID, sourceURL)
+	if !known {
+		return 0, ErrUnknown
+	}
+	if found {
+		return 0, nil
+	}
+	var failedID int
+	failure := database.QueryRow(
+		"SELECT id FROM job_queue WHERE kind = 'import' AND user_id = ? AND source_url = ? AND status = 'failed' ORDER BY id DESC LIMIT 1",
+		userID, sourceURL).Scan(&failedID)
+	if errors.Is(failure, sql.ErrNoRows) {
+		return EnqueueImport(database, userID, sourceURL, platform)
+	}
+	if failure != nil {
+		return 0, ErrUnknown
+	}
+	if _, failure := database.Exec(`UPDATE job_queue SET status = 'pending', automatic = 1, retry_count = 0, progress = 0,
+		current_step = NULL, step_current = NULL, step_total = NULL, started_at = NULL, done_at = NULL
+		WHERE id = ?`, failedID); failure != nil {
+		return 0, failure
+	}
+	return failedID, nil
+}
+
 // EnqueueUpdate queues an update check for a design, unless one is already
 // waiting or running. Automatic marks a check the scheduler asked for: anything
 // a person asked for is claimed before it.

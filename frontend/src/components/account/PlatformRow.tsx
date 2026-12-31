@@ -195,7 +195,7 @@ export function PlatformRow(props: {
               <div style={{ ...sans, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '8px' }}>{props.translate('platform_password_encrypted_hint')}</div>
             </div>
 
-            {/* TOTP seed field - MakerWorld only */}
+            {/* TOTP seed field - MakerWorld and Printables */}
             <Show when={info.requiresTotpSeed}>
               <div>
                 <label style={lbl}>{props.translate(`platform_totp_seed_label_${props.platform}`) || '2FA Seed (secret key)'} *</label>

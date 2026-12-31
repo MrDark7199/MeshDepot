@@ -721,7 +721,7 @@ func queueIfNew(db *sql.DB, designURL, platform string, userID int) int {
 		}
 	}
 	// Skipped when the queue already holds it, or cannot say whether it does.
-	newID, failure := jobqueue.EnqueueImport(db, userID, designURL, platform)
+	newID, failure := jobqueue.EnqueueSyncedImport(db, userID, designURL, platform)
 	if failure != nil {
 		return 0
 	}

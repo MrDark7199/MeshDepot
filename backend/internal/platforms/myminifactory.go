@@ -42,6 +42,12 @@ func normalizeMyMiniFactoryDescription(text string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
+// Both count as locked - see SourceLocked.
+const (
+	MyMiniFactoryRequiresPurchase = "error.myminifactory_requires_purchase"
+	MyMiniFactoryUnavailable      = "error.myminifactory_unavailable"
+)
+
 type MyMiniFactory struct{ Deps }
 
 func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
@@ -101,6 +107,10 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 		return Result{}, fmt.Errorf("error.myminifactory_auth_failed:MyMiniFactory API key is invalid or expired. " +
 			"Check your API key in Account Settings → Platforms → MyMiniFactory.")
 	}
+	if status == http.StatusNotFound {
+		return Result{}, MetadataError(MyMiniFactoryUnavailable + ":MyMiniFactory no longer offers this object. " +
+			"It was deleted or set to private.")
+	}
 	if status != 200 || len(data.ID) == 0 || string(data.ID) == "null" || string(data.ID) == `""` {
 		preview := string(raw)
 		if len(preview) > 200 {
@@ -152,11 +162,6 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 		fileList = []map[string]any{{"download_url": webURL, "filename": firstName}}
 	}
 
-	tempDir, failure := makeTempDir(owner.Layout)
-	if failure != nil {
-		return Result{}, failure
-	}
-
 	// Pre-build the download URLs, with API key.
 	downloadURLs := make([]string, len(fileList))
 	for index, fileEntry := range fileList {
@@ -176,6 +181,15 @@ func (myMiniFactory MyMiniFactory) Download(sourceURL string, owner Owner, progr
 	var resolved map[string]string
 	if myMiniFactory.Cfg.PlaywrightURL != "" {
 		resolved = resolveMyMiniFactoryURLs(myMiniFactory.Cfg.PlaywrightURL, downloadURLs)
+		if onlyMyMiniFactoryLogins(resolved) {
+			return Result{}, FilesError(MyMiniFactoryRequiresPurchase + ":This MyMiniFactory object is a paid model, and " +
+				"MyMiniFactory does not hand it out for an API key. If you bought it, import it with the browser extension.")
+		}
+	}
+
+	tempDir, failure := makeTempDir(owner.Layout)
+	if failure != nil {
+		return Result{}, failure
 	}
 
 	var files []DownloadedFile
@@ -272,6 +286,20 @@ func (myMiniFactory MyMiniFactory) ValidateReason(credentials Credentials) strin
 		return ""
 	}
 	return "error.myminifactory_invalid_api_key"
+}
+
+// onlyMyMiniFactoryLogins reports whether every answer sends the visitor to the
+// login page. A free object redirects to its file for anybody; a paid one goes
+// to the login, and the API key does not count as one. An empty map says
+// nothing: then the resolver itself got no answer.
+func onlyMyMiniFactoryLogins(resolved map[string]string) bool {
+	for _, target := range resolved {
+		parsed, failure := url.Parse(target)
+		if failure != nil || strings.TrimRight(parsed.Path, "/") != "/login" {
+			return false
+		}
+	}
+	return len(resolved) > 0
 }
 
 // resolveMyMiniFactoryURLs maps each CF-gated /download URL to its presigned S3

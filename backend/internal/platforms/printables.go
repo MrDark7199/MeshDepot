@@ -18,11 +18,20 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
+	"meshdepot/internal/coerce"
 	"meshdepot/internal/logx"
+)
+
+// Both count as locked - see SourceLocked.
+const (
+	PrintablesRequiresPurchase = "error.printables_requires_purchase"
+	PrintablesUnavailable      = "error.printables_unavailable"
 )
 
 // A variable so tests can point it at a stand-in server.
@@ -126,11 +135,27 @@ type printablesModel struct {
 	Tags []struct {
 		Name string `json:"name"`
 	} `json:"tags"`
-	Stls []struct {
-		ID     json.Number `json:"id"`
-		Name   string      `json:"name"`
-		Folder string      `json:"folder"`
-	} `json:"stls"`
+	Stls []printablesFile `json:"stls"`
+	// OtherFiles are the documents beside the parts, mostly PDF instructions.
+	OtherFiles []printablesFile `json:"otherFiles"`
+	// Price is set on a model sold one by one, Premium on one that belongs to a
+	// club subscription. PurchaseDate is empty until this account bought it.
+	Price        any    `json:"price"`
+	Premium      bool   `json:"premium"`
+	PurchaseDate string `json:"purchaseDate"`
+}
+
+type printablesFile struct {
+	ID     json.Number `json:"id"`
+	Name   string      `json:"name"`
+	Folder string      `json:"folder"`
+}
+
+// paidButNotBought says nothing about access on its own: a club member and the
+// creator reach the files without a purchase date. It only explains a refusal.
+func (model printablesModel) paidButNotBought() bool {
+	price, _ := strconv.ParseFloat(coerce.NumberText(model.Price), 64)
+	return (price > 0 || model.Premium) && model.PurchaseDate == ""
 }
 
 type printablesModelAnswer struct {
@@ -145,7 +170,7 @@ type printablesModelAnswer struct {
 // the model is asked for without one, which is all a public model needs; the
 // token then leaves headers too, so the file downloads that follow go without it.
 func (printables Printables) fetchModel(modelID string, userID int, headers map[string]string, renewLogin func() string) (*printablesModel, error) {
-	query := fmt.Sprintf("{ print(id: %s) { name description user { publicUsername } images { filePath } tags { name } stls { id name fileSize folder } } }", modelID)
+	query := fmt.Sprintf("{ print(id: %s) { name description price premium purchaseDate user { publicUsername } images { filePath } tags { name } stls { id name fileSize folder } otherFiles { id name fileSize folder } } }", modelID)
 	body, _ := json.Marshal(map[string]string{"query": query})
 	ask := func() (printablesModelAnswer, []byte, int, error) {
 		var answer printablesModelAnswer
@@ -184,14 +209,58 @@ func (printables Printables) fetchModel(modelID string, userID int, headers map[
 	if loginTurnedAway {
 		return nil, MetadataError("error.printables_auth_failed:Printables turned the stored login away and "+
 			"logging in again did not work. Model %s cannot be loaded without it. "+
-			"Check the e-mail and password in Account Settings → Platforms → Printables.", modelID)
+			"Check the e-mail, password and 2FA seed in Account Settings → Platforms → Printables.", modelID)
 	}
 	detail := string(answer.Errors)
+	// A clean answer without a model: Printables knows no such model, or does
+	// not show it to this account.
+	if status == http.StatusOK && parseFailure == nil && (detail == "" || detail == "null") {
+		return nil, MetadataError(PrintablesUnavailable+":Printables no longer offers model %s to this account. "+
+			"It was deleted or set to private.", modelID)
+	}
 	if detail == "" {
 		detail = "no data"
 	}
 	return nil, MetadataError("Printables API returned no data for model %s. Error: %s. "+
 		"The model may be private, deleted, or the API has changed.", modelID, detail)
+}
+
+// downloadLink asks for the link of one file. refusal is the reason Printables
+// gave for handing out none, and "" when it gave no usable answer at all.
+// fileType is the name Printables has for the list the file is in.
+func (printables Printables) downloadLink(modelID, fileID, fileType string, headers map[string]string) (link, refusal string) {
+	mutation := fmt.Sprintf(`mutation{getDownloadLink(printId:"%s",id:"%s",fileType:%s,source:model_detail){ok errors{field messages} output{files{id link} link}}}`, modelID, fileID, fileType)
+	body, _ := json.Marshal(map[string]string{"query": mutation})
+	var answer struct {
+		Data struct {
+			GetDownloadLink struct {
+				Output struct {
+					Link string `json:"link"`
+				} `json:"output"`
+				Errors []struct {
+					Messages []string `json:"messages"`
+				} `json:"errors"`
+			} `json:"getDownloadLink"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(printables.graphQL(string(body), headers), &answer)
+	var reasons []string
+	for _, reported := range answer.Data.GetDownloadLink.Errors {
+		reasons = append(reasons, reported.Messages...)
+	}
+	return answer.Data.GetDownloadLink.Output.Link, strings.Join(reasons, ", ")
+}
+
+// lockedModelError explains a refused paid model. Without a login Printables
+// cannot know what was bought, so "not paid" would be a guess.
+func lockedModelError(modelID string, headers map[string]string) error {
+	if _, withToken := headers["Authorization"]; !withToken {
+		return FilesError("error.printables_auth_failed:Printables did not accept the stored login, "+
+			"and paid model %s cannot be loaded without it. "+
+			"Check the e-mail, password and 2FA seed in Account Settings → Platforms → Printables.", modelID)
+	}
+	return FilesError(PrintablesRequiresPurchase+":Printables model %s is a paid model that is not unlocked "+
+		"for your account: it was not bought, or the subscription is not active.", modelID)
 }
 
 func (printables Printables) Download(sourceURL string, owner Owner, progress func(step, label string, current, total int)) (Result, error) {
@@ -219,7 +288,7 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 		baseHeaders["Authorization"] = "Bearer " + bearer
 	}
 
-	// - Step 1: metadata + STL file list --------------------
+	// - Step 1: metadata + file lists --------------------
 	progress("fetching_metadata", "", 0, 0)
 	print, failure := printables.fetchModel(modelID, userID, baseHeaders, func() string {
 		return printables.Deps.forceLogin(userID, "printables")
@@ -251,19 +320,31 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 		"Referer":    "https://www.printables.com/model/" + modelID,
 	}
 	var files []DownloadedFile
-	total := len(print.Stls)
-	progress("downloading_files", "", 0, total)
-	for index, stl := range print.Stls {
-		progress("downloading_files", "", index+1, total)
-		fileID := stl.ID.String()
+	var missing []string
+	linksGiven := 0
+	total := len(print.Stls) + len(print.OtherFiles)
+	for index, listed := range slices.Concat(print.Stls, print.OtherFiles) {
+		fileType := "stl"
+		if index >= len(print.Stls) {
+			fileType = "other"
+			// Instructions alone are not the design. On a resync they would even
+			// replace the parts already stored.
+			if len(files) == 0 {
+				break
+			}
+		}
+		fileID := listed.ID.String()
 		if fileID == "" {
 			continue
 		}
-		filename := stl.Name
+		filename := listed.Name
 		if filename == "" {
-			filename = fmt.Sprintf("file_%d.stl", len(files))
+			filename = fmt.Sprintf("file_%d", len(files))
+			if fileType == "stl" {
+				filename += ".stl"
+			}
 		}
-		folder := strings.TrimSpace(stl.Folder)
+		folder := strings.TrimSpace(listed.Folder)
 
 		safeName := sanitizeRelName(filename)
 		safeFolder := ""
@@ -275,23 +356,22 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 			relativePath = safeFolder + "/" + safeName
 		}
 
-		mutation := fmt.Sprintf(`mutation{getDownloadLink(printId:"%s",id:"%s",fileType:stl,source:model_detail){ok errors{field messages} output{files{id link} link}}}`, modelID, fileID)
-		mutationBody, _ := json.Marshal(map[string]string{"query": mutation})
-		downloadResp := printables.graphQL(string(mutationBody), baseHeaders)
-		var downloadLink struct {
-			Data struct {
-				GetDownloadLink struct {
-					Output struct {
-						Link string `json:"link"`
-					} `json:"output"`
-				} `json:"getDownloadLink"`
-			} `json:"data"`
-		}
-		_ = json.Unmarshal(downloadResp, &downloadLink)
-		downloadURL := downloadLink.Data.GetDownloadLink.Output.Link
+		downloadURL, refusal := printables.downloadLink(modelID, fileID, fileType, baseHeaders)
 		if downloadURL == "" {
+			logx.Errorf("[printables] model %s: no download link for file %s, reason: %s", modelID, fileID, refusal)
+			// The lock is on the model, not on one file: with the first refusal the
+			// answer is known, and asking for every other file only costs requests.
+			if refusal != "" && linksGiven == 0 && print.paidButNotBought() {
+				return Result{}, lockedModelError(modelID, baseHeaders)
+			}
+		}
+		// Reported only now, so a locked model never looks like a running download.
+		progress("downloading_files", "", index+1, total)
+		if downloadURL == "" {
+			missing = append(missing, relativePath)
 			continue
 		}
+		linksGiven++
 
 		subDirectory := tempDir
 		if safeFolder != "" {
@@ -309,6 +389,7 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 			}
 		}
 		if !stored {
+			missing = append(missing, relativePath)
 			continue
 		}
 		files = append(files, DownloadedFile{TempPath: tempPath, Name: relativePath})
@@ -346,11 +427,18 @@ func (printables Printables) Download(sourceURL string, owner Owner, progress fu
 		AllImages:   allImages,
 		Tags:        tags,
 		Files:       files,
+		Missing:     missing,
 	}, nil
 }
 
-func (printables Printables) Validate(credentials Credentials) bool {
-	return credentials.Email != "" && credentials.Password != "" && autoLoginPrintables(credentials.Email, credentials.Password) != ""
+// ValidateReason checks the credentials and names the part that is wrong, so the
+// frontend can tell a wrong password from a missing or wrong 2FA seed.
+func (printables Printables) ValidateReason(credentials Credentials) string {
+	if credentials.Email == "" || credentials.Password == "" {
+		return printablesInvalidCredentials
+	}
+	_, reason := printablesLogin(credentials.Email, credentials.Password, credentials.TOTP)
+	return reason
 }
 
 // resolveToken returns the stored token while it is valid, otherwise one from
@@ -361,8 +449,15 @@ func (printables Printables) resolveToken(userID int, progress func(string, stri
 	return token
 }
 
-// autoLoginPrintables runs the Prusa OAuth2 flow with PKCE.
-func autoLoginPrintables(email, password string) string {
+// autoLoginPrintables returns the token alone, for use during a download.
+func autoLoginPrintables(email, password, totpSecret string) string {
+	token, _ := printablesLogin(email, password, totpSecret)
+	return token
+}
+
+// printablesLogin runs the Prusa OAuth2 flow with PKCE. It returns the token
+// plus an i18n key that, on failure, says what to fix.
+func printablesLogin(email, password, totpSecret string) (token, reason string) {
 	state := randHex(6)
 	verifier := base64URL(randBytes(32))
 	sum := sha256.Sum256([]byte(verifier))
@@ -372,7 +467,7 @@ func autoLoginPrintables(email, password string) string {
 		"&response_type=code&code_challenge=" + challenge +
 		"&code_challenge_method=S256&scope=basic_info" +
 		"&redirect_uri=" + url.QueryEscape(redirectURI)
-	loginURL := "https://account.prusa3d.com/login/?next=" + url.QueryEscape(next)
+	loginURL := prusaAccount + "/login/?next=" + url.QueryEscape(next)
 
 	client := noRedirectClient()
 
@@ -382,7 +477,7 @@ func autoLoginPrintables(email, password string) string {
 	})
 	if status1 != 200 || len(body1) == 0 {
 		logx.Errorf("[printables] login: the Prusa login page answered HTTP %d", status1)
-		return ""
+		return "", printablesLoginUnavailable
 	}
 	cookies := collectCookies(nil, header1)
 	csrfToken := ""
@@ -393,7 +488,7 @@ func autoLoginPrintables(email, password string) string {
 	}
 	if csrfToken == "" {
 		logx.Errorf("[printables] login: the Prusa login page carries no CSRF token - the page has probably changed")
-		return ""
+		return "", printablesLoginUnavailable
 	}
 
 	// Step 2: post the credentials without following the redirect.
@@ -407,11 +502,15 @@ func autoLoginPrintables(email, password string) string {
 		"User-Agent": printablesUserAgent, "Referer": loginURL,
 		"Content-Type": "application/x-www-form-urlencoded",
 		"Accept":       "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9",
-		"Origin": "https://account.prusa3d.com", "Cookie": strings.Join(cookies, "; "),
+		"Origin": prusaAccount, "Cookie": strings.Join(cookies, "; "),
 	})
 	if status2 < 300 || status2 >= 400 {
 		logx.Errorf("[printables] login: Prusa did not accept the e-mail and password (HTTP %d instead of a redirect)", status2)
-		return ""
+		// The form shown again is a wrong password; anything else is not about it.
+		if status2 != http.StatusOK {
+			return "", printablesLoginUnavailable
+		}
+		return "", printablesInvalidCredentials
 	}
 	cookies = collectCookies(cookies, header2)
 	currentURL := absLocation(header2.Get("Location"))
@@ -420,7 +519,8 @@ func autoLoginPrintables(email, password string) string {
 
 	// Step 3: follow the redirect chain until printables.com?code=…
 	authCode := ""
-	for index := 0; index < 5 && currentURL != ""; index++ {
+	codeSent := false
+	for index := 0; index < 8 && currentURL != ""; index++ {
 		if parsed, failure := url.Parse(currentURL); failure == nil && (parsed.Host == "www.printables.com" || parsed.Host == "printables.com") {
 			authCode = parsed.Query().Get("code")
 			break
@@ -434,16 +534,48 @@ func autoLoginPrintables(email, password string) string {
 			"User-Agent": printablesUserAgent, "Cookie": strings.Join(cookies, "; "),
 		})
 		cookies = collectCookies(cookies, header3)
+		pageURL := currentURL
 		currentURL = absLocation(header3.Get("Location"))
 		hops = append(hops, describeLoginHop(status3, currentURL, body3))
+		if form, found, seen := findCodeForm(body3); status3 == 200 && currentURL == "" {
+			target := form.target(pageURL)
+			if !found || target == "" {
+				logx.Errorf("[printables] login: stopped on a page without a field for a code, its fields: %q", seen)
+				break
+			}
+			if codeSent {
+				logx.Errorf("[printables] login: Prusa asked for a second code after accepting the first")
+				break
+			}
+			if totpSecret == "" {
+				logx.Errorf("[printables] login: Prusa accepted the password and asks for a code, but no 2FA seed is stored")
+				return "", printablesTotpRequired
+			}
+			codeSent = true
+			form.fields.Set(form.codeField, unusedTotp(totpSecret))
+			status, header, page := rawRequest(client, http.MethodPost, target, form.fields.Encode(), map[string]string{
+				"User-Agent": printablesUserAgent, "Referer": pageURL,
+				"Content-Type": "application/x-www-form-urlencoded",
+				"Accept":       "text/html,application/xhtml+xml", "Accept-Language": "en-US,en;q=0.9",
+				"Origin": prusaAccount, "Cookie": strings.Join(cookies, "; "),
+			})
+			cookies = collectCookies(cookies, header)
+			currentURL = absLocation(header.Get("Location"))
+			hops = append(hops, "code form "+describeLoginHop(status, currentURL, page))
+			if status == 200 {
+				logx.Errorf("[printables] login: Prusa did not accept the code made from the 2FA seed (field %q)", form.codeField)
+				return "", printablesInvalidTotp
+			}
+			status3 = status
+		}
 		if status3 >= 400 {
 			break
 		}
 	}
 	if authCode == "" {
 		logx.Errorf("[printables] login: the redirects after the login never reached Printables with a code "+
-			"(a second factor or a consent page may be asking for something). Hops: %s", strings.Join(hops, " → "))
-		return ""
+			"(a consent page may be asking for something). Hops: %s", strings.Join(hops, " → "))
+		return "", printablesLoginUnavailable
 	}
 
 	// Step 4: exchange the auth code for an access_token.
@@ -454,7 +586,7 @@ func autoLoginPrintables(email, password string) string {
 		"code_verifier": {verifier},
 		"redirect_uri":  {redirectURI},
 	}.Encode()
-	tokenRaw, _ := directPost("https://account.prusa3d.com/o/token/", tokenForm, map[string]string{
+	tokenRaw, _ := directPost(prusaAccount+"/o/token/", tokenForm, map[string]string{
 		"User-Agent": printablesUserAgent, "Content-Type": "application/x-www-form-urlencoded",
 	})
 	var tokenResponse struct {
@@ -463,8 +595,9 @@ func autoLoginPrintables(email, password string) string {
 	_ = json.Unmarshal(tokenRaw, &tokenResponse)
 	if tokenResponse.AccessToken == "" {
 		logx.Errorf("[printables] login: the code was not exchanged for a token, answer: %s", logSnippet(tokenRaw))
+		return "", printablesLoginUnavailable
 	}
-	return tokenResponse.AccessToken
+	return tokenResponse.AccessToken, ""
 }
 
 // relativeNamePattern matches what is stripped from file and folder names.
@@ -549,7 +682,7 @@ func collectCookies(existing []string, header http.Header) []string {
 // on Prusa's own site is followed.
 func interstitialDestination(rawURL string) string {
 	parsed, failure := url.Parse(rawURL)
-	if failure != nil || parsed.Host != "account.prusa3d.com" {
+	if failure != nil || parsed.Scheme+"://"+parsed.Host != prusaAccount {
 		return ""
 	}
 	if strings.HasPrefix(parsed.Path, "/login") || strings.HasPrefix(parsed.Path, "/o/") {
@@ -595,7 +728,7 @@ func describeLoginHop(status int, location string, page []byte) string {
 func absLocation(location string) string {
 	location = strings.TrimSpace(location)
 	if location != "" && !strings.HasPrefix(location, "http") {
-		return "https://account.prusa3d.com" + location
+		return prusaAccount + location
 	}
 	return location
 }

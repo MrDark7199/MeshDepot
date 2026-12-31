@@ -14,8 +14,9 @@ export interface PlatformInfo {
 export const PLATFORM_INFO: Record<string, PlatformInfo> = {
   printables: {
     supportsAutoLogin: true,
+    requiresTotpSeed: true,
     hasToken: false,
-    hint: 'Free models work without login. For paid/private models, save your email + password for auto-login.',
+    hint: 'Use your Prusa account credentials. 2FA must be enabled in your Prusa account (authenticator app - not email). Enter the seed (secret key) from your authenticator setup.',
     tokenLabel: '',
     tokenPlaceholder: '',
   },
