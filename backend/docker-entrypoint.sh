@@ -9,8 +9,9 @@
 # The detour via root is necessary because /data is a volume: when an existing
 # installation is upgraded, the files there still belong to root, and a
 # container starting directly as meshdepot could no longer open the database.
-# So: chown once, then hand over privileges via gosu - the actual process
-# (including Chromium, Firefox and Tor) never runs as root.
+# So: chown once, then hand over privileges via setpriv - the actual process
+# (including Chromium, Firefox and Tor) never runs as root. Not gosu: with
+# no-new-privileges, which docker-compose.yml sets, it can spin forever here.
 #
 # Overriding the container with `user:` in Compose skips the chown branch: we
 # are already unprivileged then and start straight through.
@@ -21,7 +22,7 @@ if [ "$(id -u)" = "0" ]; then
 	chown -R meshdepot:meshdepot /data 2>/dev/null || true
 	# This script again, just without root. That keeps exactly one path through
 	# startup instead of two that can drift apart.
-	exec gosu meshdepot:meshdepot "$0" "$@"
+	exec setpriv --reuid=meshdepot --regid=meshdepot --init-groups "$0" "$@"
 fi
 
 # - Resolver token ------------------------------
