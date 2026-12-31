@@ -75,8 +75,10 @@ func (server *Server) UsersUpdateProfile(responseWriter http.ResponseWriter, req
 		if !server.refuseTakenIdentifiers(responseWriter, currentUserID, email) {
 			return
 		}
-		assignments = append(assignments, "email = ?")
-		args = append(args, nullIfEmpty(email))
+		// Nobody checked that it is theirs, so single sign-on must not go by it.
+		assignments = append(assignments, `email_by_member = CASE WHEN COALESCE(email, '') = ? COLLATE NOCASE
+			THEN email_by_member ELSE admin = 0 END`, "email = ?")
+		args = append(args, email, nullIfEmpty(email))
 	}
 	if value, present := body["custom_css"]; present {
 		css := coerce.StringOr(value, "")
@@ -142,8 +144,8 @@ func (server *Server) UsersChangePassword(responseWriter http.ResponseWriter, re
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.credentials_required")
 		return
 	}
-	if len(body.New) < 8 {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
+	if problem := auth.PasswordProblem(body.New); problem != "" {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, problem)
 		return
 	}
 	var hash string
@@ -151,11 +153,7 @@ func (server *Server) UsersChangePassword(responseWriter http.ResponseWriter, re
 		httpx.Error(responseWriter, http.StatusUnauthorized, "error.unauthorized")
 		return
 	}
-	if !auth.VerifyPassword(hash, body.Current) {
-		// Not 401: the session is valid, only the password is wrong. A 401 makes the
-		// frontend tear the session down, so a typo logged the user out and looked like
-		// the change had gone through.
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.wrong_password")
+	if !server.Auth.ConfirmPassword(responseWriter, currentUserID, hash, body.Current) {
 		return
 	}
 	server.setPassword(responseWriter, request, currentUserID, body.New, body.RevokeKeys, "Password changed")
@@ -184,8 +182,8 @@ func (server *Server) UsersForcePassword(responseWriter http.ResponseWriter, req
 		New string `json:"new_password"`
 	}
 	_ = httpx.DecodeJSON(request, &body)
-	if len(body.New) < 8 {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
+	if problem := auth.PasswordProblem(body.New); problem != "" {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, problem)
 		return
 	}
 	server.setPassword(responseWriter, request, currentUserID, body.New, false, "Password set")
@@ -217,7 +215,7 @@ func (server *Server) storePassword(accountID int, hash string, mustChange, revo
 		return failure
 	}
 	defer transaction.Rollback()
-	if _, failure := transaction.Exec("UPDATE users SET hash = ?, must_change_password = ? WHERE id = ?", hash, mustChange, accountID); failure != nil {
+	if _, failure := transaction.Exec("UPDATE users SET hash = ?, must_change_password = ?, password_temporary = ? WHERE id = ?", hash, mustChange, mustChange, accountID); failure != nil {
 		return failure
 	}
 	if revokeKeys {

@@ -79,12 +79,14 @@ func main() {
 	}
 	logx.Infof("[init] SQLite ready: %s", configuration.DBPath)
 
-	// Only these networks may set X-Real-IP (login rate limiting depends on it).
+	storage.New(configuration.BasePathData).ClearTemp()
+
+	// Only these networks may say who the client is (login rate limiting depends on it).
 	if invalid := httpx.SetTrustedProxies(configuration.TrustedProxies); len(invalid) > 0 {
 		logx.Warnf("[init] TRUSTED_PROXIES: ignoring unparsable entries %v", invalid)
 	}
 	if len(configuration.TrustedProxies) > 0 {
-		logx.Infof("[init] trusting X-Real-IP from %v", configuration.TrustedProxies)
+		logx.Infof("[init] trusting the forwarding headers of %v", configuration.TrustedProxies)
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())

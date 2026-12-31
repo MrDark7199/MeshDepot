@@ -17,6 +17,7 @@ import (
 
 	"meshdepot/internal/blobstore"
 	"meshdepot/internal/dbutil"
+	"meshdepot/internal/logx"
 	"meshdepot/internal/printmeta"
 	"meshdepot/internal/publicid"
 	"meshdepot/internal/storage"
@@ -38,14 +39,20 @@ func nullIfEmpty(value string) any {
 	return value
 }
 
+// storedEntry is a file of a version. path is empty until it is published.
 type storedEntry struct {
 	filename, path, relativePath string
 	// blobHash addresses the stored bytes; contentHash identifies what the file
 	// holds and is what a later sync compares against. They differ for an archive
 	// that gets rebuilt on every download - see ContentHash.
-	blobHash, contentHash string
-	size                  int64
+	blobPath, blobHash, contentHash string
+	printMeta                       string
+	size                            int64
+	isNew                           bool // the blob was not there before
 }
+
+// errStoreFailed is all a member gets to read; what went wrong is in the log.
+var errStoreFailed = errors.New("error.store_failed")
 
 // publishedNames lists what a version directory already holds, in the form
 // UniqueName asks for.
@@ -62,42 +69,107 @@ func publishedNames(versionDir string) map[string]bool {
 	return taken
 }
 
-// storeFilesInVersion moves downloaded files into a version directory and
-// describes what landed. Shared by the first version of a design and by files
-// added to one that already exists, so both record the same kind of hash.
-func storeFilesInVersion(owner Owner, versionDir string, files []DownloadedFile) ([]storedEntry, int64) {
+// storeFiles moves downloaded files into the blob store and describes them. One
+// that cannot be stored fails them all: a version with a file left out would look
+// complete. Nothing is kept in that case.
+//
+// It takes as long as the files are large, so never while a transaction is open:
+// that holds the only connection, and the whole server would wait.
+func storeFiles(owner Owner, files []DownloadedFile, taken map[string]bool, stored func(index int, entry storedEntry)) ([]storedEntry, error) {
 	var entries []storedEntry
-	var totalBytes int64
-	taken := publishedNames(versionDir)
-	for _, file := range files {
-		fileInfo, failure := os.Stat(file.TempPath)
-		if failure != nil || fileInfo.Size() == 0 {
+	for index, file := range files {
+		entry, failure := storeFile(owner.Layout, file, taken)
+		if failure != nil {
+			logx.Errorf("[library] %q could not be stored: %v", file.Name, failure)
+			releaseNew(entries)
+			return nil, errStoreFailed
+		}
+		if entry.blobHash == "" {
 			continue
 		}
-		relativePath := sanitizeRel(file.Name)
-		destination := filepath.Join(versionDir, relativePath)
-		if relativePath == "" || !withinBase(versionDir, destination) {
-			continue
+		entries = append(entries, entry)
+		if stored != nil {
+			stored(index, entry)
 		}
-		relativePath = UniqueName(relativePath, taken)
-		taken[strings.ToLower(relativePath)] = true
-		destination = filepath.Join(versionDir, relativePath)
-		blob, failure := storeAndLink(owner.Layout, file.TempPath, destination)
-		if failure != nil || blob.SizeBytes == 0 {
-			continue
-		}
-		// Read before the temp file goes: the first version has to record the same kind
-		// of hash the sync later compares against, or the next update check publishes a
-		// version holding nothing new.
-		stableHash := ContentHash(file.TempPath, blob.Hash)
-		_ = os.Remove(file.TempPath)
-		totalBytes += blob.SizeBytes
-		entries = append(entries, storedEntry{
-			filename: filepath.Base(destination), path: destination,
-			blobHash: blob.Hash, contentHash: stableHash, relativePath: relativePath, size: blob.SizeBytes,
-		})
 	}
-	return entries, totalBytes
+	return entries, nil
+}
+
+// storeFile returns an entry without a hash for a file that is empty or has no
+// usable name.
+func storeFile(user storage.UserLayout, file DownloadedFile, taken map[string]bool) (storedEntry, error) {
+	info, failure := os.Stat(file.TempPath)
+	if failure != nil {
+		return storedEntry{}, failure
+	}
+	relativePath := sanitizeRel(file.Name)
+	if info.Size() == 0 || relativePath == "" {
+		return storedEntry{}, nil
+	}
+	blob, failure := storeBlob(user, file.TempPath)
+	if failure != nil {
+		return storedEntry{}, failure
+	}
+	_ = os.Remove(file.TempPath)
+	relativePath = UniqueName(relativePath, taken)
+	taken[strings.ToLower(relativePath)] = true
+	return storedEntry{
+		filename: filepath.Base(relativePath), relativePath: relativePath,
+		blobPath: blob.Path, blobHash: blob.Hash, isNew: blob.IsNew, size: blob.SizeBytes,
+		// Every version has to record the same kind of hash the sync compares against,
+		// or the next update check publishes a version holding nothing new.
+		contentHash: ContentHash(blob.Path, blob.Hash),
+	}, nil
+}
+
+// readPrintMeta fills in the print settings. Like storeFiles not while a
+// transaction is open.
+func readPrintMeta(entries []storedEntry) {
+	for index := range entries {
+		entries[index].printMeta = printmeta.ExtractFileJSON(entries[index].filename, entries[index].blobPath)
+	}
+}
+
+// releaseNew takes back the blobs storeFiles added, for a version that was not
+// saved. One that is published somewhere stays.
+func releaseNew(entries []storedEntry) {
+	for _, entry := range entries {
+		if entry.isNew {
+			_ = blobstore.Unlink(entry.blobPath, "")
+		}
+	}
+}
+
+// publishEntries links the entries into the version directory and adds up their
+// size. path is set for each one that is there, also when a later one fails.
+func publishEntries(versionDir string, entries []storedEntry) (int64, error) {
+	var totalBytes int64
+	for index := range entries {
+		destination := filepath.Join(versionDir, entries[index].relativePath)
+		if !withinBase(versionDir, destination) {
+			return 0, fmt.Errorf("%q leaves the version directory", entries[index].relativePath)
+		}
+		if failure := blobstore.Link(entries[index].blobPath, destination); failure != nil {
+			logx.Errorf("[library] %q could not be stored: %v", entries[index].relativePath, failure)
+			return 0, errStoreFailed
+		}
+		entries[index].path = destination
+		totalBytes += entries[index].size
+	}
+	return totalBytes, nil
+}
+
+func insertEntries(transaction *sql.Tx, owner Owner, versionID int64, entries []storedEntry) error {
+	for _, entry := range entries {
+		if _, failure := transaction.Exec(
+			`INSERT INTO design_file_entries (design_file_id, filename, path, size_bytes, file_hash, relative_path, blob_hash, gcode_meta)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			versionID, entry.filename, owner.Layout.Rel(entry.path), entry.size, entry.contentHash,
+			entry.relativePath, entry.blobHash, nullIfEmpty(entry.printMeta)); failure != nil {
+			return failure
+		}
+	}
+	return nil
 }
 
 // SaveDownload writes a download result into the library and returns the
@@ -107,6 +179,21 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 	// The cover is only published once the design id exists, since it decides the
 	// directory; publishCover fills the column in afterwards.
 	var coverPath any
+
+	entries, failure := storeFiles(owner, result.Files, map[string]bool{}, nil)
+	if failure != nil {
+		return 0, failure
+	}
+	if len(entries) == 0 {
+		return 0, errors.New("error.no_files")
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			releaseNew(entries)
+		}
+	}()
+	readPrintMeta(entries)
 
 	// One transaction. Without it a failure after the designs INSERT left the row
 	// behind, and since deduplication runs on designs.source_url that URL was
@@ -139,17 +226,13 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 		}
 	}
 
-	committed := false
-	var versionDir string
+	defer transaction.Rollback()
+	var designDir string
 	defer func() {
-		if committed {
-			return
-		}
-		_ = transaction.Rollback()
-		// The files were written under a directory named after the rolled-back design
-		// id. SQLite reuses rowids, so a later design could inherit it.
-		if versionDir != "" {
-			_ = os.RemoveAll(versionDir)
+		// Before the rollback: it frees the id, and another import that gets the same
+		// one must not lose its files to this.
+		if !committed && designDir != "" {
+			_ = os.RemoveAll(designDir)
 		}
 	}()
 
@@ -170,12 +253,11 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 	if version == "" {
 		version = "1.0"
 	}
-	versionDir = owner.Layout.Version(designID, version)
-	_ = storage.MkdirAll(versionDir)
-
-	entries, totalBytes := storeFilesInVersion(owner, versionDir, result.Files)
-	if len(entries) == 0 {
-		return 0, errors.New("error.no_files")
+	designDir = owner.Layout.Design(designID)
+	versionDir := owner.Layout.Version(designID, version)
+	totalBytes, failure := publishEntries(versionDir, entries)
+	if failure != nil {
+		return 0, failure
 	}
 
 	versionResult, failure := transaction.Exec(
@@ -186,12 +268,8 @@ func SaveDownload(db *sql.DB, owner Owner, platform, sourceURL string, result Re
 		return 0, failure
 	}
 	versionID, _ := versionResult.LastInsertId()
-	for _, entry := range entries {
-		if _, failure := transaction.Exec(`INSERT INTO design_file_entries (design_file_id, filename, path, size_bytes, file_hash, relative_path, blob_hash, gcode_meta)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, versionID, entry.filename, owner.Layout.Rel(entry.path), entry.size, entry.contentHash, entry.relativePath, entry.blobHash,
-			nullIfEmpty(printmeta.ExtractFileJSON(entry.filename, entry.path))); failure != nil {
-			return 0, failure
-		}
+	if failure := insertEntries(transaction, owner, versionID, entries); failure != nil {
+		return 0, failure
 	}
 
 	AddTags(transaction, owner.ID, designID, result.Tags)
@@ -337,51 +415,26 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		rows.Close()
 	}
 
-	type syncEntry struct {
-		filename, blobPath, relativePath string
-		// blobHash addresses the stored bytes, contentHash decides whether this is new.
-		// They differ for a repacked archive - see ContentHash in archivehash.go.
-		blobHash, contentHash string
-		size                  int64
-	}
-	var entries []syncEntry
 	taken := map[string]bool{}
 	newBlobCount := 0
 	total := len(result.Files)
-	for index, file := range result.Files {
-		fileInfo, failure := os.Stat(file.TempPath)
-		if failure != nil || fileInfo.Size() == 0 {
-			continue
-		}
-		relativePath := UniqueName(sanitizeRel(file.Name), taken)
-		taken[strings.ToLower(relativePath)] = true
-		base := filepath.Base(relativePath)
-
-		sourceFile, failure := os.Open(file.TempPath)
-		if failure != nil {
-			continue
-		}
-		blob, failure := blobstore.StoreReader(owner.Layout, sourceFile)
-		sourceFile.Close()
-		if failure != nil {
-			continue
-		}
-		// Read before the temp file goes: a rebuilt archive has different bytes every
-		// time, so comparing those would publish an empty version per sync.
-		stableHash := ContentHash(file.TempPath, blob.Hash)
-		_ = os.Remove(file.TempPath)
-
-		if !knownHashes[stableHash] {
+	entries, failure := storeFiles(owner, result.Files, taken, func(index int, entry storedEntry) {
+		if !knownHashes[entry.contentHash] {
 			newBlobCount++
-			progress("store", fmt.Sprintf("New file %d/%d: %s", index+1, total, base), index+1, total)
+			progress("store", fmt.Sprintf("New file %d/%d: %s", index+1, total, entry.filename), index+1, total)
 		} else {
-			progress("skip", "Unchanged: "+base, index+1, total)
+			progress("skip", "Unchanged: "+entry.filename, index+1, total)
 		}
-		entries = append(entries, syncEntry{
-			filename: base, blobPath: blob.Path, relativePath: relativePath,
-			blobHash: blob.Hash, contentHash: stableHash, size: blob.SizeBytes,
-		})
+	})
+	if failure != nil {
+		return false, "", 0, failure
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			releaseNew(entries)
+		}
+	}()
 
 	if len(entries) == 0 {
 		return false, "", 0, errors.New("error.no_files")
@@ -404,7 +457,7 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		return false, "", 0, failure
 	}
 	for _, name := range slices.Concat(result.Missing, documents) {
-		kept := syncEntry{relativePath: sanitizeRel(name)}
+		kept := storedEntry{relativePath: sanitizeRel(name)}
 		if db.QueryRow(
 			`SELECT dfe.filename, dfe.blob_hash, dfe.file_hash, dfe.size_bytes FROM design_file_entries dfe
 			 JOIN design_files df ON df.id = dfe.design_file_id
@@ -423,11 +476,10 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		}
 	}
 
+	readPrintMeta(entries)
+
 	// One transaction. Written piecemeal, a failure between the statements left the
 	// design with no current version at all, or with a version listing no files.
-	// The blob store stays outside: its files are content-addressed and shared, so
-	// an orphan is harmless while a rollback must not delete what another version
-	// references.
 	//
 	// db.Open sets SetMaxOpenConns(1) - no call may go through db while the
 	// transaction is open, or it deadlocks.
@@ -436,32 +488,32 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		return false, "", 0, failure
 	}
 	defer transaction.Rollback()
+	var versionDir string
+	defer func() {
+		// Before the rollback, which frees the number for another sync.
+		if !committed && versionDir != "" {
+			_ = os.RemoveAll(versionDir)
+		}
+	}()
 
 	// Read inside the transaction, so a parallel sync of the same design cannot
 	// hand out the same number twice.
 	var maxVersion sql.NullFloat64
-	_ = transaction.QueryRow("SELECT MAX(CAST(version AS REAL)) FROM design_files WHERE design_id=?", designID).Scan(&maxVersion)
+	if failure := transaction.QueryRow("SELECT MAX(CAST(version AS REAL)) FROM design_files WHERE design_id=?", designID).Scan(&maxVersion); failure != nil {
+		return false, "", 0, failure
+	}
 	baseVersion := 1.0
 	if maxVersion.Valid && maxVersion.Float64 > 0 {
 		baseVersion = maxVersion.Float64
 	}
 	newVersion := fmt.Sprintf("%.1f", baseVersion+1.0)
-	versionDir := owner.Layout.Version(designID, newVersion)
+	versionDir = owner.Layout.Version(designID, newVersion)
 
 	// Every file is a hard link to the blob, so an unchanged file costs no disk in
 	// the new version while the version still lists as a normal directory.
-	var totalBytes int64
-	published := make([]string, len(entries))
-	for index, entry := range entries {
-		destination := filepath.Join(versionDir, entry.relativePath)
-		if entry.relativePath == "" || !withinBase(versionDir, destination) {
-			continue
-		}
-		if failure := blobstore.Link(entry.blobPath, destination); failure != nil {
-			return false, "", 0, failure
-		}
-		published[index] = destination
-		totalBytes += entry.size
+	totalBytes, failure := publishEntries(versionDir, entries)
+	if failure != nil {
+		return false, "", 0, failure
 	}
 
 	if _, failure := transaction.Exec("UPDATE design_files SET is_current=0 WHERE design_id=?", designID); failure != nil {
@@ -475,17 +527,8 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 		return false, "", 0, failure
 	}
 	versionID, _ := versionResult.LastInsertId()
-	for index, entry := range entries {
-		if published[index] == "" {
-			continue
-		}
-		if _, failure := transaction.Exec(
-			`INSERT INTO design_file_entries (design_file_id, filename, path, size_bytes, file_hash, relative_path, blob_hash, gcode_meta)
-			 VALUES (?,?,?,?,?,?,?,?)`,
-			versionID, entry.filename, owner.Layout.Rel(published[index]), entry.size, entry.contentHash, entry.relativePath, entry.blobHash,
-			nullIfEmpty(printmeta.ExtractFileJSON(entry.filename, published[index]))); failure != nil {
-			return false, "", 0, failure
-		}
+	if failure := insertEntries(transaction, owner, versionID, entries); failure != nil {
+		return false, "", 0, failure
 	}
 	if _, failure := transaction.Exec("UPDATE designs SET updated_at=CURRENT_TIMESTAMP WHERE id=?", designID); failure != nil {
 		return false, "", 0, failure
@@ -493,6 +536,7 @@ func SaveSyncVersion(db *sql.DB, owner Owner, designID int, result Result, progr
 	if failure := transaction.Commit(); failure != nil {
 		return false, "", 0, failure
 	}
+	committed = true
 
 	return true, newVersion, len(entries), nil
 }
@@ -546,25 +590,6 @@ func nullStr(value string) any {
 		return nil
 	}
 	return value
-}
-
-// storeAndLink puts a temp file into the user's blob store and publishes it at
-// destination as a hard link, so the version directory holds a real file while
-// the content is stored once.
-func storeAndLink(user storage.UserLayout, tempPath, destination string) (blobstore.Info, error) {
-	sourceFile, failure := os.Open(tempPath)
-	if failure != nil {
-		return blobstore.Info{}, failure
-	}
-	blob, failure := blobstore.StoreReader(user, sourceFile)
-	sourceFile.Close()
-	if failure != nil {
-		return blobstore.Info{}, failure
-	}
-	if failure := blobstore.Link(blob.Path, destination); failure != nil {
-		return blobstore.Info{}, failure
-	}
-	return blob, nil
 }
 
 // publishImages moves staged images into the design's pictures directory and
@@ -676,7 +701,7 @@ func AddFilesToCurrentVersion(db *sql.DB, owner Owner, designID int, files []Dow
 	}
 	rows.Close()
 
-	// Judged before anything is stored: storeFilesInVersion steps around a name
+	// Judged before anything is stored: storeFiles steps around a name
 	// that is taken by numbering it, which would let the same file in again
 	// and again under ever new names.
 	for _, file := range files {
@@ -690,10 +715,29 @@ func AddFilesToCurrentVersion(db *sql.DB, owner Owner, designID int, files []Dow
 	}
 
 	versionDir := owner.Layout.Version(designID, version)
-	_ = storage.MkdirAll(versionDir)
-	entries, addedBytes := storeFilesInVersion(owner, versionDir, files)
+	entries, failure := storeFiles(owner, files, publishedNames(versionDir), nil)
+	if failure != nil {
+		return 0, failure
+	}
 	if len(entries) == 0 {
 		return 0, errors.New("error.no_files")
+	}
+	committed := false
+	defer func() {
+		if committed {
+			return
+		}
+		for _, entry := range entries {
+			if entry.path != "" {
+				_ = os.Remove(entry.path)
+			}
+		}
+		releaseNew(entries)
+	}()
+	readPrintMeta(entries)
+	addedBytes, failure := publishEntries(versionDir, entries)
+	if failure != nil {
+		return 0, failure
 	}
 
 	transaction, failure := db.Begin()
@@ -702,15 +746,8 @@ func AddFilesToCurrentVersion(db *sql.DB, owner Owner, designID int, files []Dow
 	}
 	defer transaction.Rollback()
 
-	for _, entry := range entries {
-		if _, failure := transaction.Exec(
-			`INSERT INTO design_file_entries (design_file_id, filename, path, size_bytes, file_hash, relative_path, blob_hash, gcode_meta)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			versionID, entry.filename, owner.Layout.Rel(entry.path), entry.size, entry.contentHash,
-			entry.relativePath, entry.blobHash,
-			nullIfEmpty(printmeta.ExtractFileJSON(entry.filename, entry.path))); failure != nil {
-			return 0, failure
-		}
+	if failure := insertEntries(transaction, owner, int64(versionID), entries); failure != nil {
+		return 0, failure
 	}
 	// Counters and entries land together, or the version reports a wrong file count
 	// and size for good - nothing recomputes them.
@@ -726,5 +763,6 @@ func AddFilesToCurrentVersion(db *sql.DB, owner Owner, designID int, files []Dow
 	if failure := transaction.Commit(); failure != nil {
 		return 0, failure
 	}
+	committed = true
 	return len(entries), nil
 }

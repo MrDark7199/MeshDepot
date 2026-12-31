@@ -1083,6 +1083,8 @@ paths:
           content:
             application/octet-stream:
               schema: { type: string, format: binary }
+        '409':
+          description: error.files_missing - files of the version are not on the disk, so no incomplete ZIP is sent
 
   /designs/{id}/files/{fileVersionId}/entries:
     parameters:
@@ -2378,6 +2380,8 @@ paths:
       responses:
         '200': { description: ZIP (or the single file) }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: error.files_missing - files of the version are not on the disk, so no incomplete ZIP is sent
 
   /public/share/{token}/package:
     parameters:
@@ -2398,6 +2402,8 @@ paths:
             application/zip:
               schema: { type: string, format: binary }
         '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: error.files_missing - files of the version are not on the disk, so no incomplete ZIP is sent
 
   /users/{id}/share-links:
     parameters:
@@ -2463,10 +2469,14 @@ paths:
                 type: object
                 properties:
                   url: { type: string }
+        '403':
+          description: error.sign_in_again - an account without a password has to have signed in within the last ten minutes
         '409':
           description: Single sign-on is off
         '422':
-          description: Wrong password
+          description: error.wrong_password
+        '429':
+          description: error.too_many_attempts
         '502':
           description: The provider cannot be reached
     delete:
@@ -2539,6 +2549,10 @@ paths:
       responses:
         '200':
           description: Password changed
+        '422':
+          description: error.wrong_password, error.password_too_short (8 characters) or error.password_too_long (72 bytes)
+        '429':
+          description: error.too_many_attempts
 
   /users/{id}/force-password:
     parameters:
@@ -2558,6 +2572,8 @@ paths:
       responses:
         '200':
           description: Password set
+        '422':
+          description: error.password_too_short (8 characters) or error.password_too_long (72 bytes)
 
   /users/{id}/stats:
     parameters:

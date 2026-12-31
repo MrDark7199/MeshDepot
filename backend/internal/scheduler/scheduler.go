@@ -146,6 +146,7 @@ func (scheduler *Scheduler) autoSyncEnqueue() int {
 		SELECT d.id, d.user_id FROM designs d
 		LEFT JOIN notification_prefs np ON np.user_id = d.user_id
 		WHERE d.source_url IS NOT NULL AND d.source_url != ''
+		  AND d.user_id IN (SELECT id FROM users WHERE state = 'active')
 		  AND (np.user_id IS NULL OR np.sync_min_age_days IS NOT NULL)
 		  AND (d.last_synced_at IS NULL
 		       OR (d.missing_files <> '' AND d.missing_since > datetime('now', '-4 days')

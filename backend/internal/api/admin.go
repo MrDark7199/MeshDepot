@@ -86,8 +86,8 @@ func (server *Server) AdminCreate(responseWriter http.ResponseWriter, request *h
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.credentials_required")
 		return
 	}
-	if len(password) < 8 {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
+	if problem := auth.PasswordProblem(password); problem != "" {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, problem)
 		return
 	}
 	email := strings.TrimSpace(coerce.StringOr(body["email"], ""))
@@ -101,8 +101,8 @@ func (server *Server) AdminCreate(responseWriter http.ResponseWriter, request *h
 		return
 	}
 	insertResult, failure := server.DB.Exec(
-		`INSERT INTO users (name, email, hash, admin, must_change_password, state, public_id) VALUES (?, ?, ?, ?, ?, 'active', ?)`,
-		name, nullIfEmpty(email), hash, intFlag(body, "admin", 0), intFlag(body, "must_change_password", 0), publicid.New())
+		`INSERT INTO users (name, email, hash, admin, must_change_password, password_temporary, state, public_id) VALUES (?, ?, ?, ?, ?, ?, 'active', ?)`,
+		name, nullIfEmpty(email), hash, intFlag(body, "admin", 0), intFlag(body, "must_change_password", 0), intFlag(body, "must_change_password", 0), publicid.New())
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return
@@ -153,8 +153,11 @@ func (server *Server) AdminUpdate(responseWriter http.ResponseWriter, request *h
 		if !server.refuseTakenIdentifiers(responseWriter, id, email) {
 			return
 		}
-		assignments = append(assignments, "email = ?")
-		args = append(args, nullIfEmpty(email))
+		// The form sends the address along with every change. Only a new one is the
+		// administrator's word for it.
+		assignments = append(assignments, `email_by_member = CASE WHEN COALESCE(email, '') = ? COLLATE NOCASE
+			THEN email_by_member ELSE 0 END`, "email = ?")
+		args = append(args, email, nullIfEmpty(email))
 	}
 	if value, ok := body["admin"]; ok {
 		// Revoking admin is as final as deactivating: the last admin could otherwise
@@ -267,8 +270,8 @@ func (server *Server) AdminResetPassword(responseWriter http.ResponseWriter, req
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.credentials_required")
 		return
 	}
-	if len(body.New) < 8 {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
+	if problem := auth.PasswordProblem(body.New); problem != "" {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, problem)
 		return
 	}
 	hash, failure := auth.HashPassword(body.New)
@@ -457,6 +460,12 @@ func (server *Server) AdminHealth(responseWriter http.ResponseWriter, request *h
 		} else {
 			checks["browser"] = map[string]any{"label_key": "health_browser_label", "status": "ok", "message_key": "health_browser_ok", "vars": map[string]any{"path": server.Cfg.ChromiumBin, "version": version}}
 		}
+	}
+
+	// 7) Reverse proxy - only there when one is not configured.
+	if proxy := httpx.UntrustedProxy(); proxy != "" {
+		checks["proxy"] = map[string]any{"label_key": "health_proxy_label", "status": "warn", "message_key": "health_proxy_untrusted",
+			"vars": map[string]any{"address": proxy}}
 	}
 
 	httpx.Success(responseWriter, map[string]any{"checks": checks})

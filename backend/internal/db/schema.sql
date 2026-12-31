@@ -13,6 +13,9 @@ CREATE TABLE IF NOT EXISTS users (
     -- existing table has to have its rows backfilled first.
     public_id            TEXT    NOT NULL DEFAULT '',
     email                TEXT    DEFAULT NULL,
+    -- 1 when the member entered the address, which nobody checked. Single sign-on
+    -- does not connect an account by such a one. Also 1 when nobody knows who did.
+    email_by_member      INTEGER NOT NULL DEFAULT 0,
     -- Storage the account may use, in bytes. NULL = unlimited, the default.
     storage_quota_bytes  INTEGER DEFAULT NULL,
     -- Date notation for this account; '' follows the display language.
@@ -23,6 +26,9 @@ CREATE TABLE IF NOT EXISTS users (
     admin                INTEGER NOT NULL DEFAULT 0,
     language             TEXT    NOT NULL DEFAULT 'en',
     must_change_password INTEGER NOT NULL DEFAULT 0,
+    -- 1 while the password is one an administrator handed out. must_change_password
+    -- alone does not say that: it can be asked for with the old password in place.
+    password_temporary   INTEGER NOT NULL DEFAULT 0,
     avatar_path          TEXT    DEFAULT NULL,
     -- Style overrides the member wrote for themselves. Stored on the account
     -- rather than in their browser, so the look follows them to the next device

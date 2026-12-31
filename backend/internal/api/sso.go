@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"strings"
 
-	"meshdepot/internal/auth"
 	"meshdepot/internal/httpx"
 	"meshdepot/internal/logx"
 	"meshdepot/internal/sso"
@@ -182,7 +181,7 @@ func (server *Server) SSOCallback(responseWriter http.ResponseWriter, request *h
 
 // ssoErrorKey names what the person can act on; anything else goes to the log.
 func ssoErrorKey(failure error) string {
-	for _, known := range []error{sso.ErrNoAccount, sso.ErrEmailTaken, sso.ErrAlreadyLinked, sso.ErrDeactivated, sso.ErrPasswordOwed} {
+	for _, known := range []error{sso.ErrNoAccount, sso.ErrEmailTaken, sso.ErrAlreadyLinked, sso.ErrDeactivated, sso.ErrPasswordOwed, sso.ErrPasswordFirst} {
 		if errors.Is(failure, known) {
 			return known.Error()
 		}
@@ -194,15 +193,15 @@ func ssoErrorKey(failure error) string {
 // ownSSO is what decides about the connection of one account.
 type ownSSO struct {
 	identity    sso.Identity
-	hash        string
 	hasPassword bool
 	canUnlink   bool
 }
 
 func (server *Server) loadOwnSSO(responseWriter http.ResponseWriter, settings sso.Settings, currentUserID int) (ownSSO, bool) {
 	var own ownSSO
+	var hash string
 	var admin int
-	failure := server.DB.QueryRow("SELECT hash, admin FROM users WHERE id = ?", currentUserID).Scan(&own.hash, &admin)
+	failure := server.DB.QueryRow("SELECT hash, admin FROM users WHERE id = ?", currentUserID).Scan(&hash, &admin)
 	if failure == nil && settings.Issuer != "" {
 		own.identity, failure = server.SSO.IdentityOf(settings, currentUserID)
 	}
@@ -210,7 +209,7 @@ func (server *Server) loadOwnSSO(responseWriter http.ResponseWriter, settings ss
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
 		return own, false
 	}
-	own.hasPassword = own.hash != ""
+	own.hasPassword = hash != ""
 	// Whoever cannot use a password would lock themselves out.
 	own.canUnlink = own.hasPassword && (settings.PasswordLoginAllowed() || admin == 1)
 	return own, true
@@ -238,7 +237,8 @@ func (server *Server) UsersSSO(responseWriter http.ResponseWriter, request *http
 
 // UsersLinkSSO starts connecting the own account and returns the address to go
 // to. It asks for the password for the same reason changing it does: a session
-// alone must not be enough to take an account over for good.
+// alone must not be enough to take an account over for good. Without a password
+// the sign-in has to be recent.
 func (server *Server) UsersLinkSSO(responseWriter http.ResponseWriter, request *http.Request) {
 	currentUserID, ok := server.requireSelf(responseWriter, request)
 	if !ok {
@@ -252,16 +252,11 @@ func (server *Server) UsersLinkSSO(responseWriter http.ResponseWriter, request *
 		httpx.Error(responseWriter, http.StatusConflict, "error.sso_disabled")
 		return
 	}
-	own, ok := server.loadOwnSSO(responseWriter, settings, currentUserID)
-	if !ok {
-		return
-	}
 	var body struct {
 		Password string `json:"password"`
 	}
 	_ = httpx.DecodeJSON(request, &body)
-	if own.hasPassword && !auth.VerifyPassword(own.hash, body.Password) {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.wrong_password")
+	if !server.Auth.ConfirmOwner(responseWriter, request, body.Password) {
 		return
 	}
 	address, sealed, failure := server.SSO.Begin(settings, server.ssoRedirectURL(request), false, currentUserID)

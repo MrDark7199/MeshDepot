@@ -105,7 +105,7 @@ services:
       # every request carries the proxy's address, and the login rate limit counts
       # all users as a single client. Comma-separated IPs or CIDRs. With host
       # networking a proxy on this machine arrives as 127.0.0.1, not as a Docker
-      # bridge address.
+      # bridge address. Can be set in .env as well.
       #   - TRUSTED_PROXIES=127.0.0.1/32
 
       # - Optional: the three internal ports -----------------

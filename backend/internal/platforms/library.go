@@ -47,6 +47,10 @@ func LibrarySyncEnabled(database *sql.DB) bool {
 	return value != "0"
 }
 
+// ofActiveMembers leaves out the accounts of members who were deactivated:
+// nothing signs in to a platform for them any more.
+const ofActiveMembers = " AND user_id IN (SELECT id FROM users WHERE state = 'active')"
+
 // RunLibrarySync processes all active platform accounts, for the scheduler.
 func RunLibrarySync(deps Deps) {
 	if !LibrarySyncEnabled(deps.DB) {
@@ -54,7 +58,7 @@ func RunLibrarySync(deps Deps) {
 		return
 	}
 	runLibraryAccounts(deps, deps.loadLibraryAccounts(
-		`SELECT user_id, platform, sync_collections FROM platform_accounts WHERE state='active'`))
+		`SELECT user_id, platform, sync_collections FROM platform_accounts WHERE state='active'`+ofActiveMembers))
 }
 
 // RunLibrarySyncFor processes one user's accounts, optionally one platform - the
@@ -65,7 +69,7 @@ func RunLibrarySyncFor(deps Deps, userID int, platform string) {
 		logx.Infof("[library-sync] disabled server-side - user %d skipped", userID)
 		return
 	}
-	query := `SELECT user_id, platform, sync_collections FROM platform_accounts WHERE state='active' AND user_id=?`
+	query := `SELECT user_id, platform, sync_collections FROM platform_accounts WHERE state='active' AND user_id=?` + ofActiveMembers
 	args := []any{userID}
 	if platform != "" {
 		query += " AND platform=?"

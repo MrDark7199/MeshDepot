@@ -18,7 +18,7 @@ import (
 
 // Current is the running version. The about page and the update check both read
 // it, so a release changes this line and nothing else.
-const Current = "1.7.0"
+const Current = "1.7.1"
 
 const (
 	latestReleaseAddress = "https://api.github.com/repos/MrDark7199/MeshDepot/releases/latest"

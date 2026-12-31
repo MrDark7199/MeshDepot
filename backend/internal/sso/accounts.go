@@ -19,6 +19,7 @@ var (
 	ErrAlreadyLinked = errors.New("error.sso_already_linked")
 	ErrDeactivated   = errors.New("error.account_deactivated")
 	ErrPasswordOwed  = errors.New("error.password_change_required")
+	ErrPasswordFirst = errors.New("error.passkey_password_first")
 )
 
 const maxNameLength = 64
@@ -36,6 +37,7 @@ func (service *Service) SignIn(settings Settings, person Person) (int, error) {
 	defer transaction.Rollback()
 
 	userID, failure := findLinked(transaction, person)
+	knownBefore := userID != 0
 	if failure == nil && userID == 0 && settings.LinkByEmail && person.EmailVerified && person.Email != "" {
 		userID, failure = linkByEmail(transaction, person)
 	}
@@ -50,11 +52,19 @@ func (service *Service) SignIn(settings Settings, person Person) (int, error) {
 	}
 
 	var state string
-	if failure := transaction.QueryRow("SELECT state FROM users WHERE id = ?", userID).Scan(&state); failure != nil {
+	var passwordFirst bool
+	if failure := transaction.QueryRow("SELECT state, must_change_password = 1 AND password_temporary = 1 AND hash != '' FROM users WHERE id = ?", userID).
+		Scan(&state, &passwordFirst); failure != nil {
 		return 0, failure
 	}
 	if state != "active" {
 		return 0, ErrDeactivated
+	}
+	// The new password is set without asking for the old one, so the temporary one
+	// has to be shown first: the connection may be from whoever the reset locks out.
+	// Not asked of somebody the address an administrator entered connects just now.
+	if knownBefore && passwordFirst {
+		return 0, ErrPasswordFirst
 	}
 	if failure := applyAdminGroup(transaction, settings, person, userID); failure != nil {
 		return 0, failure
@@ -117,13 +127,15 @@ func findLinked(transaction *sql.Tx, person Person) (int, error) {
 }
 
 // linkByEmail returns 0 when no account carries the address. One that is
-// already connected to somebody else at this provider stays with them.
+// already connected to somebody else at this provider stays with them, and an
+// address the member entered proves nothing: it may be somebody else's, whose
+// sign-in would then bring the account their role.
 func linkByEmail(transaction *sql.Tx, person Person) (int, error) {
-	var userID, connected int
+	var userID, connected, byMember int
 	failure := transaction.QueryRow(`
-		SELECT u.id, EXISTS (SELECT 1 FROM sso_identities i WHERE i.user_id = u.id AND i.issuer = ?)
+		SELECT u.id, u.email_by_member, EXISTS (SELECT 1 FROM sso_identities i WHERE i.user_id = u.id AND i.issuer = ?)
 		FROM users u WHERE u.email = ? COLLATE NOCASE ORDER BY u.id LIMIT 1`,
-		person.Issuer, person.Email).Scan(&userID, &connected)
+		person.Issuer, person.Email).Scan(&userID, &byMember, &connected)
 	if errors.Is(failure, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -132,6 +144,9 @@ func linkByEmail(transaction *sql.Tx, person Person) (int, error) {
 	}
 	if connected == 1 {
 		return 0, ErrAlreadyLinked
+	}
+	if byMember == 1 {
+		return 0, ErrEmailTaken
 	}
 	return userID, insertIdentity(transaction, person, userID)
 }
@@ -154,8 +169,8 @@ func createAccount(transaction *sql.Tx, person Person) (int, error) {
 		email = person.Email
 	}
 	result, failure := transaction.Exec(
-		"INSERT INTO users (name, email, hash, admin, must_change_password, state, public_id) VALUES (?, ?, '', 0, 0, 'active', ?)",
-		name, email, publicid.New())
+		"INSERT INTO users (name, email, email_by_member, hash, admin, must_change_password, state, public_id) VALUES (?, ?, ?, '', 0, 0, 'active', ?)",
+		name, email, !person.EmailVerified, publicid.New())
 	if failure != nil {
 		return 0, failure
 	}

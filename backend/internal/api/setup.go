@@ -52,8 +52,8 @@ func (server *Server) Setup(responseWriter http.ResponseWriter, request *http.Re
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.name_required")
 		return
 	}
-	if len(body.Password) < 8 {
-		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.password_too_short")
+	if problem := auth.PasswordProblem(body.Password); problem != "" {
+		httpx.Error(responseWriter, http.StatusUnprocessableEntity, problem)
 		return
 	}
 	if !server.refuseTakenIdentifiers(responseWriter, id, name) {

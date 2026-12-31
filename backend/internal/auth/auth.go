@@ -55,6 +55,7 @@ type userRow struct {
 	admin      int
 	language   sql.NullString
 	mustChange int
+	temporary  int // the password is one an administrator handed out
 	avatarPath sql.NullString
 	totpSecret sql.NullString
 	state      string
@@ -63,11 +64,11 @@ type userRow struct {
 	afterSSO   int
 }
 
-const userColumns = "id, COALESCE(public_id, ''), email, hash, name, admin, language, must_change_password, avatar_path, totp_secret, state, COALESCE(custom_css, ''), COALESCE(date_format, ''), second_factor_after_sso"
+const userColumns = "id, COALESCE(public_id, ''), email, hash, name, admin, language, must_change_password, password_temporary, avatar_path, totp_secret, state, COALESCE(custom_css, ''), COALESCE(date_format, ''), second_factor_after_sso"
 
 func scanUser(row interface{ Scan(...any) error }) (userRow, error) {
 	var user userRow
-	failure := row.Scan(&user.id, &user.publicID, &user.email, &user.hash, &user.name, &user.admin, &user.language, &user.mustChange, &user.avatarPath, &user.totpSecret, &user.state, &user.customCSS, &user.dateFormat, &user.afterSSO)
+	failure := row.Scan(&user.id, &user.publicID, &user.email, &user.hash, &user.name, &user.admin, &user.language, &user.mustChange, &user.temporary, &user.avatarPath, &user.totpSecret, &user.state, &user.customCSS, &user.dateFormat, &user.afterSSO)
 	return user, failure
 }
 
@@ -169,7 +170,13 @@ func (service *Auth) Login(responseWriter http.ResponseWriter, request *http.Req
 	// Counted per name as well: signing in to an own account in between clears the
 	// address, and must not buy new guesses at somebody else's password.
 	nameKey := failureKey(ip, identifier)
-	if service.limiter.Exceeded(ip) || service.limiter.Exceeded(nameKey) {
+	// Counted before the check, or attempts sent at the same time all get past it.
+	allowed := service.limiter.Take(ip, rateLimitMax)
+	if allowed && !service.limiter.Take(nameKey, rateLimitMax) {
+		service.limiter.GiveBack(ip)
+		allowed = false
+	}
+	if !allowed {
 		httpx.Error(responseWriter, http.StatusTooManyRequests, "error.too_many_attempts")
 		return
 	}
@@ -193,11 +200,11 @@ func (service *Auth) Login(responseWriter http.ResponseWriter, request *http.Req
 		}
 	}
 	if failure != nil || !matched {
-		service.limiter.Record(ip)
-		service.limiter.Record(nameKey)
 		httpx.Error(responseWriter, http.StatusUnauthorized, "error.invalid_credentials")
 		return
 	}
+	service.limiter.GiveBack(ip)
+	service.limiter.GiveBack(nameKey)
 	// Only after the password checked out: "this account is deactivated" would
 	// otherwise answer anyone who guesses a name, turning the login into a directory
 	// of the members.
@@ -205,7 +212,9 @@ func (service *Auth) Login(responseWriter http.ResponseWriter, request *http.Req
 		httpx.Error(responseWriter, http.StatusForbidden, "error.account_deactivated")
 		return
 	}
-	if !service.ownSignInAllowed(user) {
+	// A temporary password is good either way: until it is replaced, single sign-on
+	// is refused as well, and there would be no way in at all.
+	if !service.ownSignInAllowed(user) && (user.mustChange != 1 || user.temporary != 1) {
 		httpx.Error(responseWriter, http.StatusForbidden, "error.password_login_disabled")
 		return
 	}
@@ -465,7 +474,7 @@ func (service *Auth) require(next http.Handler, adminOnly bool) http.Handler {
 				return
 			}
 		}
-		next.ServeHTTP(responseWriter, withIdentity(request, user.id, user.publicID))
+		serveAs(next, responseWriter, request, user.id, user.publicID)
 	})
 }
 
@@ -478,6 +487,19 @@ func passwordChangeAllowed(request *http.Request, mustChange int) bool {
 		return true
 	}
 	return strings.HasSuffix(request.URL.Path, "/force-password")
+}
+
+// serveAs hands the request on with its identity. That makes a copy of it, and
+// Go removes the temporary files of an upload only for the original. Without
+// this every large upload would stay in the temporary directory.
+func serveAs(next http.Handler, responseWriter http.ResponseWriter, request *http.Request, id int, publicID string) {
+	identified := withIdentity(request, id, publicID)
+	defer func() {
+		if identified.MultipartForm != nil {
+			_ = identified.MultipartForm.RemoveAll()
+		}
+	}()
+	next.ServeHTTP(responseWriter, identified)
 }
 
 func withIdentity(request *http.Request, id int, publicID string) *http.Request {

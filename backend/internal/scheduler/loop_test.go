@@ -300,3 +300,16 @@ func TestStartWithoutALibrarySync(t *testing.T) {
 	}
 	t.Fatal("the auto-sync loop did not enqueue the design")
 }
+
+func TestAutoSyncEnqueueSkipsDeactivatedAccounts(t *testing.T) {
+	database := newDB(t)
+	insertSyncableDesign(t, database, "a")
+	database.Exec("UPDATE users SET state = 'inactive'")
+	if enqueued := New(database, nil).autoSyncEnqueue(); enqueued != 0 {
+		t.Fatalf("enqueued %d", enqueued)
+	}
+	database.Exec("UPDATE users SET state = 'active'")
+	if enqueued := New(database, nil).autoSyncEnqueue(); enqueued != 1 {
+		t.Fatalf("enqueued %d after the account came back", enqueued)
+	}
+}

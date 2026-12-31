@@ -46,7 +46,10 @@ type SessionManager struct {
 	mutex    sync.Mutex
 	db       *sql.DB
 	sessions map[string]sessionData
-	secure   bool
+	// endings counts how often sessions were ended. What was read from the DB
+	// before the last time may be one of them.
+	endings uint64
+	secure  bool
 }
 
 // NewSessionManager: secure=true sets the Secure flag on the cookie.
@@ -91,12 +94,18 @@ func (manager *SessionManager) start(responseWriter http.ResponseWriter, userID 
 	expiresAt := now.Add(lifetime)
 
 	manager.mutex.Lock()
-	manager.sessions[id] = sessionData{userID: userID, expires: expiresAt, persistent: remember, sso: sso, created: now}
+	before := manager.endings
 	manager.mutex.Unlock()
 	dbutil.ExecLogged(manager.db,
 		"INSERT INTO sessions (id, user_id, persistent, expires_at, sso, created_at) VALUES (?, ?, ?, ?, ?, ?)",
 		id, userID, boolInt(remember), formatDBTime(expiresAt), boolInt(sso), formatDBTime(now),
 	)
+	manager.mutex.Lock()
+	// Otherwise it may have been ended already, and the DB is asked on its first use.
+	if manager.endings == before {
+		manager.sessions[id] = sessionData{userID: userID, expires: expiresAt, persistent: remember, sso: sso, created: now}
+	}
+	manager.mutex.Unlock()
 
 	cookie := &http.Cookie{
 		Name:     sessionCookie,
@@ -131,13 +140,10 @@ func (manager *SessionManager) lookup(request *http.Request) (sessionData, bool)
 	session, ok := manager.sessions[id]
 	manager.mutex.Unlock()
 	if !ok {
-		session, ok = manager.loadFromDB(id)
+		session, ok = manager.reload(id)
 		if !ok {
 			return sessionData{}, false
 		}
-		manager.mutex.Lock()
-		manager.sessions[id] = session
-		manager.mutex.Unlock()
 	}
 
 	if time.Now().After(session.expires) {
@@ -154,11 +160,38 @@ func (manager *SessionManager) lookup(request *http.Request) (sessionData, bool)
 	if newExpiry.Sub(session.expires) > persistThreshold {
 		session.expires = newExpiry
 		manager.mutex.Lock()
-		manager.sessions[id] = session
+		// Not put back if it was ended in the meantime.
+		if _, alive := manager.sessions[id]; alive {
+			manager.sessions[id] = session
+		}
 		manager.mutex.Unlock()
 		dbutil.ExecLogged(manager.db, "UPDATE sessions SET expires_at=? WHERE id=?", formatDBTime(newExpiry), id)
 	}
 	return session, true
+}
+
+// reload puts a session from the DB into the cache, but never one that was ended
+// while it was being read: it would go on working from there. The lock is not
+// held during the query, since whoever has the only connection may want it.
+func (manager *SessionManager) reload(id string) (sessionData, bool) {
+	for {
+		manager.mutex.Lock()
+		before := manager.endings
+		manager.mutex.Unlock()
+		session, ok := manager.loadFromDB(id)
+		if !ok {
+			return sessionData{}, false
+		}
+		manager.mutex.Lock()
+		current := manager.endings == before
+		if current {
+			manager.sessions[id] = session
+		}
+		manager.mutex.Unlock()
+		if current {
+			return session, true
+		}
+	}
 }
 
 func (manager *SessionManager) loadFromDB(id string) (sessionData, bool) {
@@ -179,10 +212,12 @@ func (manager *SessionManager) loadFromDB(id string) (sessionData, bool) {
 }
 
 func (manager *SessionManager) remove(id string) {
+	// The DB first: until then a request could load it again.
+	dbutil.ExecLogged(manager.db, "DELETE FROM sessions WHERE id=?", id)
 	manager.mutex.Lock()
+	manager.endings++
 	delete(manager.sessions, id)
 	manager.mutex.Unlock()
-	dbutil.ExecLogged(manager.db, "DELETE FROM sessions WHERE id=?", id)
 }
 
 func (manager *SessionManager) Destroy(responseWriter http.ResponseWriter, request *http.Request) {
@@ -198,14 +233,15 @@ func (manager *SessionManager) Destroy(responseWriter http.ResponseWriter, reque
 // DeleteAllForUser invalidates every session of a user in cache and DB, so none
 // survives a deactivation, deletion or password change.
 func (manager *SessionManager) DeleteAllForUser(userID int) {
+	dbutil.ExecLogged(manager.db, "DELETE FROM sessions WHERE user_id = ?", userID)
 	manager.mutex.Lock()
+	manager.endings++
 	for id, session := range manager.sessions {
 		if session.userID == userID {
 			delete(manager.sessions, id)
 		}
 	}
 	manager.mutex.Unlock()
-	dbutil.ExecLogged(manager.db, "DELETE FROM sessions WHERE user_id = ?", userID)
 }
 
 func (manager *SessionManager) sweep() {

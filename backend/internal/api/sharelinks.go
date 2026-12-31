@@ -10,12 +10,9 @@ package api
 // "expired" would confirm the design is there.
 
 import (
-	"archive/zip"
 	"database/sql"
 	"errors"
-	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
@@ -270,26 +267,5 @@ func (server *Server) PublicShareDownloadAll(responseWriter http.ResponseWriter,
 	if versionLabel == "" {
 		versionLabel = "1"
 	}
-	responseWriter.Header().Set("Content-Type", "application/zip")
-	responseWriter.Header().Set("Content-Disposition", `attachment; filename="design_v`+versionLabel+`.zip"`)
-	zipWriter := zip.NewWriter(responseWriter)
-	defer zipWriter.Close()
-	for _, entry := range entries {
-		entryPath := entry.absPath(layout)
-		if !fileExists(entryPath) {
-			continue
-		}
-		// relative_path, like the authenticated download: the bare filename would
-		// collapse parts/left/body.stl and parts/right/body.stl into one name.
-		zipEntryWriter, failure := zipWriter.Create(zipEntryName(entry))
-		if failure != nil {
-			continue
-		}
-		sourceFile, failure := os.Open(entryPath)
-		if failure != nil {
-			continue
-		}
-		io.Copy(zipEntryWriter, sourceFile)
-		sourceFile.Close()
-	}
+	streamVersion(responseWriter, layout, entries, versionLabel)
 }

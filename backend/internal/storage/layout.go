@@ -149,6 +149,23 @@ func (user UserLayout) Temp() string {
 	return filepath.Join(user.Root(), "tmp")
 }
 
+// ClearTemp removes what earlier runs left in the temporary directories, after a
+// crash for instance. Only for the start, while nothing is being stored.
+func (layout Layout) ClearTemp() {
+	accounts, failure := os.ReadDir(filepath.Join(layout.root, "user"))
+	if failure != nil {
+		return // a fresh installation
+	}
+	for _, account := range accounts {
+		if !account.IsDir() {
+			continue
+		}
+		if failure := os.RemoveAll(layout.User(account.Name()).Temp()); failure != nil {
+			logx.Warnf("[storage] temporary files could not be removed: %v", failure)
+		}
+	}
+}
+
 // Blob is content-addressed; the two prefix levels keep the per-directory entry
 // count reasonable on large libraries.
 func (user UserLayout) Blob(hash string) string {

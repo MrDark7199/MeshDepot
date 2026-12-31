@@ -91,6 +91,16 @@ func (limiter *rateLimiter) Take(key string, limit int) bool {
 	return true
 }
 
+// GiveBack takes back what Take counted, for an attempt that was no wrong guess.
+func (limiter *rateLimiter) GiveBack(key string) {
+	limiter.mutex.Lock()
+	defer limiter.mutex.Unlock()
+	if entry, ok := limiter.data[key]; ok && entry.count > 0 {
+		entry.count--
+		limiter.data[key] = entry
+	}
+}
+
 // Clear resets an IP's counter after a successful login.
 func (limiter *rateLimiter) Clear(ip string) {
 	limiter.mutex.Lock()

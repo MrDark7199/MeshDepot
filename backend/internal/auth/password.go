@@ -42,6 +42,24 @@ func VerifyPassword(hash, password string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
+const (
+	minPasswordBytes = 8
+	// bcrypt takes no more. Bytes, so a letter outside ASCII counts for several.
+	maxPasswordBytes = 72
+)
+
+// PasswordProblem returns the error key for a new password that cannot be used,
+// or "".
+func PasswordProblem(password string) string {
+	switch {
+	case len(password) < minPasswordBytes:
+		return "error.password_too_short"
+	case len(password) > maxPasswordBytes:
+		return "error.password_too_long"
+	}
+	return ""
+}
+
 func HashPassword(password string) (string, error) {
 	hash, failure := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
 	if failure != nil {

@@ -113,16 +113,53 @@ func TestClientIPFallsBackWhenTrustedProxySendsGarbage(t *testing.T) {
 	}
 }
 
-// X-Forwarded-For is deliberately ignored, including behind a trusted proxy.
-func TestClientIPIgnoresForwardedFor(t *testing.T) {
+func TestClientIPReadsForwardedFor(t *testing.T) {
 	resetTrustedProxies(t)
 	SetTrustedProxies([]string{"172.18.0.0/16"})
+	for _, testCase := range []struct{ name, remote, forwarded, real, want string }{
+		{"one proxy", "172.18.0.5:1", "203.0.113.9", "", "203.0.113.9"},
+		{"the front is the client's own claim", "172.18.0.5:1", "10.0.0.1, 203.0.113.9", "", "203.0.113.9"},
+		{"two proxies", "172.18.0.5:1", "203.0.113.9, 172.18.0.6", "", "203.0.113.9"},
+		{"both agree", "172.18.0.5:1", "203.0.113.9", "203.0.113.9", "203.0.113.9"},
+		{"one of them is made up", "172.18.0.5:1", "203.0.113.9", "10.1.2.3", "172.18.0.5"},
+		{"two proxies, both headers", "172.18.0.5:1", "203.0.113.9, 172.18.0.6", "172.18.0.6", "203.0.113.9"},
+		{"made up in front of a trusted address", "172.18.0.5:1", "203.0.113.9", "172.18.0.77", "172.18.0.5"},
+		{"garbage at the end", "172.18.0.5:1", "203.0.113.9, nonsense", "", "172.18.0.5"},
+		{"sent by a stranger", "203.0.113.7:1", "10.0.0.1", "", "203.0.113.7"},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.RemoteAddr = testCase.remote
+		if testCase.forwarded != "" {
+			request.Header.Set("X-Forwarded-For", testCase.forwarded)
+		}
+		if testCase.real != "" {
+			request.Header.Set("X-Real-IP", testCase.real)
+		}
+		if address := ClientIP(request); address != testCase.want {
+			t.Errorf("%s: got %q, want %q", testCase.name, address, testCase.want)
+		}
+	}
+}
 
-	request := httptest.NewRequest(http.MethodGet, "/", nil)
-	request.RemoteAddr = "172.18.0.5:41234"
-	request.Header.Set("X-Forwarded-For", "203.0.113.9")
-	if address := ClientIP(request); address != "172.18.0.5" {
-		t.Fatalf("X-Forwarded-For was evaluated: %q", address)
+func TestNoteForwardingRemembersOnlyAProxyNearby(t *testing.T) {
+	resetTrustedProxies(t)
+	untrustedProxy.Store(nil)
+	t.Cleanup(func() { untrustedProxy.Store(nil) })
+	SetTrustedProxies([]string{"172.18.0.5"})
+	note := func(remote, forwarded string) string {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.RemoteAddr = remote
+		request.Header.Set("X-Forwarded-For", forwarded)
+		NoteForwarding(request)
+		return UntrustedProxy()
+	}
+	for _, quiet := range [][2]string{{"203.0.113.9:1", "1.2.3.4"}, {"172.18.0.5:1", "1.2.3.4"}, {"172.18.0.6:1", ""}} {
+		if got := note(quiet[0], quiet[1]); got != "" {
+			t.Fatalf("%v was noted as %q", quiet, got)
+		}
+	}
+	if got := note("172.18.0.6:1", "1.2.3.4"); got != "172.18.0.6" {
+		t.Fatalf("got %q", got)
 	}
 }
 
@@ -223,5 +260,24 @@ func TestForwardedHostOnlyFromATrustedProxy(t *testing.T) {
 	SetTrustedProxies([]string{"10.0.0.2"})
 	if host := ForwardedHost(request); host != "meshdepot.example.internal" {
 		t.Fatalf("the trusted proxy's host came back as %q", host)
+	}
+}
+
+func TestAClientBehindAForgottenProxyIsNotLocal(t *testing.T) {
+	resetTrustedProxies(t)
+	SetTrustedProxies(nil)
+	for _, testCase := range []struct {
+		forwarded, proto string
+		want             bool
+	}{
+		{"", "", true}, {"192.168.1.7", "http", true}, {"203.0.113.9", "https", true}, {"203.0.113.9", "http", false},
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		request.RemoteAddr = "172.18.0.6:1"
+		request.Header.Set("X-Forwarded-For", testCase.forwarded)
+		request.Header.Set("X-Forwarded-Proto", testCase.proto)
+		if got := IsLocalClient(request); got != testCase.want {
+			t.Errorf("%+v: got %v", testCase, got)
+		}
 	}
 }

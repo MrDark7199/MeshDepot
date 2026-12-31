@@ -361,3 +361,20 @@ func TestSyncExclusionHoldsWhenTheDatabaseCannotAnswer(t *testing.T) {
 		t.Error("an unanswerable check has to count as excluded")
 	}
 }
+
+func TestRunLibrarySyncSkipsDeactivatedAccounts(t *testing.T) {
+	database, _ := libraryForTest(t)
+	if _, failure := database.Exec("INSERT INTO platform_accounts (user_id, platform, state, sync_collections) VALUES (1, 'printables', 'active', 0)"); failure != nil {
+		t.Fatal(failure)
+	}
+	runs := func() string {
+		return captureLog(t, func() { RunLibrarySync(Deps{DB: database}); RunLibrarySyncFor(Deps{DB: database}, 1, "printables") })
+	}
+	if output := runs(); strings.Contains(output, "no active accounts") {
+		t.Fatalf("the active account was left out: %q", output)
+	}
+	database.Exec("UPDATE users SET state = 'inactive'")
+	if output := runs(); strings.Count(output, "no active accounts") != 2 {
+		t.Fatalf("the deactivated account was not left out: %q", output)
+	}
+}

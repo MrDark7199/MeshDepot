@@ -128,7 +128,11 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 		return BrowserImportOutcome{}, errors.New("error.no_files")
 	}
 
-	temporaryDirectory, failure := makeTempDir(context.Background(), owner.Layout)
+	// Not the context of the request: the import goes on when the visitor leaves the
+	// page. Its end takes the temporary files along.
+	ctx, done := context.WithCancel(context.Background())
+	defer done()
+	temporaryDirectory, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return BrowserImportOutcome{}, failure
 	}
@@ -154,7 +158,7 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 
 		destination := filepath.Join(temporaryDirectory, name)
 		// Guarded: this address came from a client. See outboundguard.go.
-		written, status := streamDownloadGuarded(context.Background(), url, destination, nil)
+		written, status := streamDownloadGuarded(ctx, url, destination, nil)
 		if status >= 400 || written < minValidFileBytes {
 			_ = os.Remove(destination)
 			skipped = append(skipped, url)
@@ -172,7 +176,7 @@ func ImportFromBrowser(database *sql.DB, owner Owner, request BrowserImportReque
 		files = append(files, unpackIfArchive(temporaryDirectory, destination, name, usedNames, budget)...)
 	}
 
-	return finishBrowserImport(database, owner, request, temporaryDirectory, files, skipped)
+	return finishBrowserImport(ctx, database, owner, request, files, skipped)
 }
 
 // BrowserUpload is one file the extension carries itself, for platforms that
@@ -189,7 +193,11 @@ func ImportUploadsFromBrowser(database *sql.DB, owner Owner, request BrowserImpo
 	if len(uploads) == 0 {
 		return BrowserImportOutcome{}, errors.New("error.no_files:No files were sent with this import.")
 	}
-	temporaryDirectory, failure := makeTempDir(context.Background(), owner.Layout)
+	// Not the context of the request: the import goes on when the visitor leaves the
+	// page. Its end takes the temporary files along.
+	ctx, done := context.WithCancel(context.Background())
+	defer done()
+	temporaryDirectory, failure := makeTempDir(ctx, owner.Layout)
 	if failure != nil {
 		return BrowserImportOutcome{}, failure
 	}
@@ -209,7 +217,7 @@ func ImportUploadsFromBrowser(database *sql.DB, owner Owner, request BrowserImpo
 		}
 		files = append(files, unpackIfArchive(temporaryDirectory, destination, name, usedNames, budget)...)
 	}
-	return finishBrowserImport(database, owner, request, temporaryDirectory, files, nil)
+	return finishBrowserImport(ctx, database, owner, request, files, nil)
 }
 
 // writeUpload streams one uploaded file to disk. A model archive is measured in
@@ -234,8 +242,8 @@ func writeUpload(upload BrowserUpload, destination string) (int64, error) {
 }
 
 // finishBrowserImport is everything both routes share.
-func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportRequest,
-	temporaryDirectory string, files []DownloadedFile, skipped []string) (BrowserImportOutcome, error) {
+func finishBrowserImport(ctx context.Context, database *sql.DB, owner Owner, request BrowserImportRequest,
+	files []DownloadedFile, skipped []string) (BrowserImportOutcome, error) {
 
 	// Again, now that any archive has been opened: the first pass judges what to
 	// download and cannot see inside a ZIP.
@@ -258,7 +266,7 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 		if failure != nil {
 			return BrowserImportOutcome{SkippedURL: skipped}, failure
 		}
-		stored, unloaded := addPublicDocuments(database, owner, request, request.AttachToDesignID)
+		stored, unloaded := addPublicDocuments(ctx, database, owner, request, request.AttachToDesignID)
 		return BrowserImportOutcome{
 			DesignID: request.AttachToDesignID, FileCount: added + stored, SkippedURL: append(skipped, unloaded...),
 		}, nil
@@ -278,9 +286,9 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 		Files:       files,
 	}
 	pictures := pictureURLs(request)
-	stored := downloadAllImagesGuarded(context.Background(), owner.Layout, pictures)
+	stored := downloadAllImagesGuarded(ctx, owner.Layout, pictures)
 	if len(stored) == 0 && !slices.Equal(pictures, pagePictures) {
-		stored = downloadAllImagesGuarded(context.Background(), owner.Layout, pagePictures)
+		stored = downloadAllImagesGuarded(ctx, owner.Layout, pagePictures)
 	}
 	if len(stored) > 0 {
 		result.CoverPath = stored[0]
@@ -292,7 +300,7 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 		return BrowserImportOutcome{SkippedURL: skipped}, failure
 	}
 
-	documents, unloaded := addPublicDocuments(database, owner, request, designID)
+	documents, unloaded := addPublicDocuments(ctx, database, owner, request, designID)
 	outcome := BrowserImportOutcome{
 		DesignID: designID, FileCount: len(files) + documents, SkippedURL: append(skipped, unloaded...),
 		Name: result.Name, Description: result.Description,
@@ -308,11 +316,11 @@ func finishBrowserImport(database *sql.DB, owner Owner, request BrowserImportReq
 // addPublicDocuments loads the guides the extension does not see. They are public,
 // so the server fetches them itself. The design is stored by now and stays
 // without them if that fails.
-func addPublicDocuments(database *sql.DB, owner Owner, request BrowserImportRequest, designID int) (stored int, unloaded []string) {
+func addPublicDocuments(ctx context.Context, database *sql.DB, owner Owner, request BrowserImportRequest, designID int) (stored int, unloaded []string) {
 	if request.Platform != "makerworld" {
 		return 0, nil
 	}
-	ctx, done := context.WithTimeout(context.Background(), documentImportTimeout)
+	ctx, done := context.WithTimeout(ctx, documentImportTimeout)
 	defer done()
 	fetched, failed := FetchDocuments(ctx, database, owner, designID, makerWorldPublicDocuments(ctx, request.SourceURL), nil)
 	for _, document := range failed {

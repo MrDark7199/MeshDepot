@@ -210,7 +210,14 @@ func (server *Server) Router() http.Handler {
 	// - Embedded SPA (catch-all; /api/* stays unaffected) -
 	mux.Handle("/", webui.Handler())
 
-	return server.strictTransport(server.cors(server.refuseCrossOriginWrites(mux)))
+	return noteForwarding(server.strictTransport(server.cors(server.refuseCrossOriginWrites(mux))))
+}
+
+func noteForwarding(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(responseWriter http.ResponseWriter, request *http.Request) {
+		httpx.NoteForwarding(request)
+		next.ServeHTTP(responseWriter, request)
+	})
 }
 
 // strictTransport tells browsers to come back over HTTPS only, once APP_HTTPS

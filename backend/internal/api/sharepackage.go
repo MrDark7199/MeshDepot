@@ -36,6 +36,11 @@ func (server *Server) PublicSharePackage(responseWriter http.ResponseWriter, req
 		return
 	}
 	manifest, contents, failure := server.packageOf(link.designID)
+	var incomplete incompleteError
+	if errors.As(failure, &incomplete) {
+		refuseIncomplete(responseWriter, incomplete)
+		return
+	}
 	if failure != nil {
 		logx.Errorf("[api] package of design %d: %v", link.designID, failure)
 		httpx.Error(responseWriter, http.StatusInternalServerError, "error.server")
@@ -67,16 +72,13 @@ func (server *Server) PublicSharePackage(responseWriter http.ResponseWriter, req
 		}
 		failure = addToArchive(archive, content)
 	}
-	if failure == nil {
-		failure = archive.Close()
-	}
-	if failure != nil {
-		logx.Warnf("[api] package of design %d was cut off: %v", link.designID, failure)
-		// The headers are out. Breaking the connection is what tells the browser that
-		// this is not the whole file.
-		panic(http.ErrAbortHandler)
-	}
+	finishArchive(archive, failure)
 }
+
+// incompleteError names the files of a version that are not on the disk.
+type incompleteError []string
+
+func (missing incompleteError) Error() string { return "missing files: " + strings.Join(missing, ", ") }
 
 // packageOf collects what goes into the package. manifest is nil for a design
 // without files.
@@ -103,16 +105,15 @@ func (server *Server) packageOf(designID int) (*platforms.PackageManifest, []pac
 	}
 
 	layout := server.layout()
+	if missing := missingFiles(layout, entries); len(missing) > 0 {
+		return nil, nil, incompleteError(missing)
+	}
 	var contents []packageFile
 	taken := map[string]bool{}
 	for _, entry := range entries {
-		path := entry.absPath(layout)
-		if !fileExists(path) {
-			continue
-		}
 		name := platforms.UniqueName(platforms.PackageFilesFolder+"/"+zipEntryName(entry), taken)
 		taken[strings.ToLower(name)] = true
-		contents = append(contents, packageFile{path: path, name: name, method: zip.Deflate})
+		contents = append(contents, packageFile{path: entry.absPath(layout), name: name, method: zip.Deflate})
 	}
 	if len(contents) == 0 {
 		return nil, nil, nil
@@ -212,7 +213,6 @@ func (server *Server) PackageImport(responseWriter http.ResponseWriter, request 
 		uploadError(responseWriter, failure, "error.file_required")
 		return
 	}
-	defer request.MultipartForm.RemoveAll()
 	file, header, failure := request.FormFile("file")
 	if failure != nil {
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.file_required")

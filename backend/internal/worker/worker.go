@@ -601,7 +601,7 @@ func readJobs(rows *sql.Rows) []Job {
 func (queueWorker *QueueWorker) claimNext() (Job, bool) {
 	rows, failure := queueWorker.DB.Query(`SELECT ` + jobColumns + `
 		FROM job_queue jq JOIN users u ON u.id = jq.user_id
-		WHERE jq.status='pending'` + jobOrder)
+		WHERE jq.status='pending' AND u.state='active'` + jobOrder)
 	if failure != nil {
 		return Job{}, false
 	}
@@ -640,7 +640,7 @@ func (queueWorker *QueueWorker) claimNextFor(platform string) (Job, bool) {
 
 	query := `SELECT ` + jobColumns + `
 		FROM job_queue jq JOIN users u ON u.id = jq.user_id
-		WHERE jq.status='pending' AND `
+		WHERE jq.status='pending' AND u.state='active' AND `
 	var args []any
 	if catchAll {
 		placeholders := strings.TrimSuffix(strings.Repeat("?,", len(queuestate.Platforms)), ",")

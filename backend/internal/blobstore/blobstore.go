@@ -57,7 +57,9 @@ func StoreReader(user storage.UserLayout, reader io.Reader) (Info, error) {
 
 	hasher := sha256.New()
 	size, failure := io.Copy(io.MultiWriter(tempFile, hasher), reader)
-	tempFile.Close()
+	if closeFailure := tempFile.Close(); failure == nil {
+		failure = closeFailure
+	}
 	if failure != nil {
 		return Info{}, failure
 	}
@@ -182,7 +184,13 @@ func copyFile(source, destination string) error {
 	}
 	if _, failure := io.Copy(destinationFile, sourceFile); failure != nil {
 		destinationFile.Close()
+		// Half a file would count as the whole one from now on.
+		_ = os.Remove(destination)
 		return failure
 	}
-	return destinationFile.Close()
+	if failure := destinationFile.Close(); failure != nil {
+		_ = os.Remove(destination)
+		return failure
+	}
+	return nil
 }

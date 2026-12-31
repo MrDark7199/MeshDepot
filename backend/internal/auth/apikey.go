@@ -113,6 +113,6 @@ func (service *Auth) RequireAPIKey(next http.Handler) http.Handler {
 			httpx.Error(responseWriter, http.StatusUnauthorized, "error.unauthorized")
 			return
 		}
-		next.ServeHTTP(responseWriter, withIdentity(request, userID, publicID))
+		serveAs(next, responseWriter, request, userID, publicID)
 	})
 }

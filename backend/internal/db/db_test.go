@@ -601,3 +601,27 @@ func TestPublicIDIsUnique(t *testing.T) {
 		t.Fatal("a duplicate public id was accepted")
 	}
 }
+
+// Whose word an address from before is nobody knows, so it does not count as the
+// administrator's. Once decided it is not touched again.
+func TestMigrateTrustsNoOldAddress(t *testing.T) {
+	database := newTestDatabase(t)
+	database.Exec("INSERT INTO users (name, email, hash, public_id, must_change_password, admin) VALUES ('m', 'm@example.org', 'x', 'm', 1, 1), ('n', NULL, 'x', 'n', 0, 0)")
+	database.Exec("ALTER TABLE users DROP COLUMN email_by_member")
+	database.Exec("ALTER TABLE users DROP COLUMN password_temporary")
+	read := func(column, name string) (value int) {
+		if failure := database.QueryRow("SELECT "+column+" FROM users WHERE name = ?", name).Scan(&value); failure != nil {
+			t.Fatal(failure)
+		}
+		return value
+	}
+	migrate(database)
+	if read("email_by_member", "m") != 1 || read("email_by_member", "n") != 0 || read("password_temporary", "m") != 1 || read("password_temporary", "n") != 0 {
+		t.Fatal("the columns were filled wrongly")
+	}
+	database.Exec("UPDATE users SET email_by_member = 0")
+	migrate(database)
+	if read("email_by_member", "m") != 0 {
+		t.Fatal("the backfill ran again")
+	}
+}

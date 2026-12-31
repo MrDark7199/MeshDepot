@@ -319,17 +319,31 @@ func (service *Auth) confirmChange(responseWriter http.ResponseWriter, user user
 		}
 		return true
 	}
-	key := "confirm:" + itoa(user.id)
+	return service.ConfirmPassword(responseWriter, user.id, user.hash, password)
+}
+
+// ConfirmPassword checks the current password of somebody who is signed in. It
+// is limited like the sign-in: a stolen session must not serve to guess it.
+// ok=false means it answered.
+func (service *Auth) ConfirmPassword(responseWriter http.ResponseWriter, userID int, hash, password string) bool {
+	key := "confirm:" + itoa(userID)
 	if !service.limiter.Take(key, rateLimitMax) {
 		httpx.Error(responseWriter, http.StatusTooManyRequests, "error.too_many_attempts")
 		return false
 	}
-	if !VerifyPassword(user.hash, password) {
+	if !VerifyPassword(hash, password) {
+		// Not 401, which would end the session in the browser.
 		httpx.Error(responseWriter, http.StatusUnprocessableEntity, "error.wrong_password")
 		return false
 	}
 	service.limiter.Clear(key)
 	return true
+}
+
+// ConfirmOwner is confirmChange for a change made outside this package.
+func (service *Auth) ConfirmOwner(responseWriter http.ResponseWriter, request *http.Request, password string) bool {
+	user, session, ok := service.settledSession(responseWriter, request)
+	return ok && service.confirmChange(responseWriter, user, session, password)
 }
 
 // confirmAdding asks for less while there is nothing to protect yet: right

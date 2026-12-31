@@ -756,29 +756,61 @@ func (server *Server) FilesDownload(responseWriter http.ResponseWriter, request 
 	if version == "" {
 		version = "1"
 	}
+	streamVersion(responseWriter, layout, entries, version)
+}
+
+// streamVersion sends the files of a version as a ZIP, all of them or none: one
+// left out would go unnoticed.
+func streamVersion(responseWriter http.ResponseWriter, layout storage.Layout, entries []fileEntryRow, version string) {
+	if missing := missingFiles(layout, entries); len(missing) > 0 {
+		refuseIncomplete(responseWriter, missing)
+		return
+	}
 	responseWriter.Header().Set("Content-Type", "application/zip")
 	responseWriter.Header().Set("Content-Disposition", `attachment; filename="design_v`+version+`.zip"`)
-	zipWriter := zip.NewWriter(responseWriter)
-	defer zipWriter.Close()
+	archive := zip.NewWriter(responseWriter)
+	var failure error
 	for _, entry := range entries {
-		entryPath := entry.absPath(layout)
-		if !fileExists(entryPath) {
-			continue
-		}
 		// relative_path keeps the downloader's directory structure: the bare filename
 		// would collapse parts/left/body.stl and parts/right/body.stl into one name,
 		// and most unpackers silently keep only one of them.
-		zipEntryWriter, failure := zipWriter.Create(zipEntryName(entry))
-		if failure != nil {
-			continue
+		if failure = addToArchive(archive, packageFile{path: entry.absPath(layout), name: zipEntryName(entry), method: zip.Deflate}); failure != nil {
+			break
 		}
-		sourceFile, failure := os.Open(entryPath)
-		if failure != nil {
-			continue
-		}
-		io.Copy(zipEntryWriter, sourceFile)
-		sourceFile.Close()
 	}
+	finishArchive(archive, failure)
+}
+
+// finishArchive completes a ZIP that is on its way, or breaks it off. The headers
+// are out by then: only a broken connection tells the browser that this is not
+// the whole file.
+func finishArchive(archive *zip.Writer, failure error) {
+	if failure == nil {
+		failure = archive.Close()
+	}
+	if failure != nil {
+		logx.Warnf("[api] a ZIP download was cut off: %v", failure)
+		panic(http.ErrAbortHandler)
+	}
+}
+
+// missingFiles names the entries whose file is not on the disk or not readable.
+func missingFiles(layout storage.Layout, entries []fileEntryRow) []string {
+	var missing []string
+	for _, entry := range entries {
+		file, failure := os.Open(entry.absPath(layout))
+		if failure != nil {
+			missing = append(missing, zipEntryName(entry))
+			continue
+		}
+		file.Close()
+	}
+	return missing
+}
+
+func refuseIncomplete(responseWriter http.ResponseWriter, missing []string) {
+	logx.Errorf("[api] a download was refused, files are missing on the disk: %q", missing)
+	httpx.Error(responseWriter, http.StatusConflict, "error.files_missing:These files are missing on the server: "+strings.Join(missing, ", "))
 }
 
 // entryFilename is never empty, so a download does not end up unnamed.

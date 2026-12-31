@@ -216,6 +216,14 @@ func migrate(database *sql.DB) {
 		// Imported tags always use #457b9d; a different colour was a deliberate choice.
 		dbutil.ExecLogged(database, "UPDATE tags SET source = 'manual' WHERE color <> '#457b9d'")
 	}
+	if _, failure := database.Exec("ALTER TABLE users ADD COLUMN email_by_member INTEGER NOT NULL DEFAULT 0"); failure == nil {
+		// Nobody wrote down who entered the addresses from before, so none is trusted.
+		// Whoever it concerns signs in with the password once and connects it in the settings.
+		dbutil.ExecLogged(database, "UPDATE users SET email_by_member = 1 WHERE COALESCE(email, '') <> ''")
+	}
+	if _, failure := database.Exec("ALTER TABLE users ADD COLUMN password_temporary INTEGER NOT NULL DEFAULT 0"); failure == nil {
+		dbutil.ExecLogged(database, "UPDATE users SET password_temporary = 1 WHERE must_change_password = 1 AND hash <> ''")
+	}
 }
 
 func backfillPublicIDs(database *sql.DB) {

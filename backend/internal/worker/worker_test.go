@@ -160,3 +160,21 @@ func TestClaimCarriesThePublicIDOfTheJobOwner(t *testing.T) {
 	}, nil)
 	queueWorker.RunOnce()
 }
+
+// Jobs of a deactivated account wait and go on once it is active again.
+func TestDeactivatedAccountsHoldTheirJobs(t *testing.T) {
+	database := newTestDB(t)
+	id := enqueue(t, database, "printables")
+	queueWorker := &QueueWorker{DB: database}
+	database.Exec("UPDATE users SET state = 'inactive'")
+	if _, ok := queueWorker.claimNext(); ok {
+		t.Fatal("claimed")
+	}
+	if _, ok := queueWorker.claimNextFor("printables"); ok {
+		t.Fatal("claimed for the platform")
+	}
+	database.Exec("UPDATE users SET state = 'active'")
+	if job, ok := queueWorker.claimNextFor("printables"); !ok || job.ID != id {
+		t.Fatalf("got %+v %v", job, ok)
+	}
+}

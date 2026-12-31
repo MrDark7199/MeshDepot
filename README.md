@@ -239,8 +239,20 @@ docker compose pull && docker compose up -d
 To run your own changes instead, build from the checkout with `docker compose up --build -d`.
 
 That is all it takes inside your own network. For a proper domain and HTTPS, put your usual reverse
-proxy in front of it - Caddy, nginx, Traefik, whatever you already run - and flip the two settings
-that tell MeshDepot it is behind one. Nothing has to be built differently for it.
+proxy in front of it - Caddy, nginx, Traefik, whatever you already run - and tell MeshDepot in `.env`
+that it is behind one:
+
+```bash
+APP_HTTPS=true               # secure cookies, HTTPS only
+TRUSTED_PROXIES=127.0.0.1    # address of the proxy as MeshDepot sees it
+```
+
+Do not leave out `TRUSTED_PROXIES`. Without it all visitors count as one device, and ten failed
+sign-ins by a stranger lock everybody out for 15 minutes. The proxy has to send `X-Forwarded-For` or
+`X-Real-IP`. Caddy and Traefik do so by themselves; nginx needs
+`proxy_set_header X-Real-IP $remote_addr;` and
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. If the address is missing, the server
+settings show it under the health of the parts.
 
 Everything the app owns lives in a single volume: the database, your files, the pictures. Back up
 that one volume and you have backed up everything. To keep it in a directory of your own, set
