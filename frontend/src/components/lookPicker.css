@@ -1,0 +1,36 @@
+/* The miniatures to pick a theme and its colours from. */
+.md-looks { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+.md-looks.colors { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.md-look { display: flex; flex-direction: column; padding: 0; border: 0; background: none; color: var(--text); font: 400 13px/18px var(--font-ui); text-align: left; cursor: pointer; }
+.md-look b { display: block; margin-top: 8px; font-weight: 600; font-size: 14px; line-height: 20px; }
+.md-look > span:not(.md-look-pic) { display: block; color: var(--muted); }
+.md-look-pic { height: 92px; padding: 8px; display: grid; gap: 5px; overflow: hidden; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--bg4); }
+.md-look:hover .md-look-pic { border-color: var(--muted); }
+.md-look.plain b { font-weight: 500; }
+.md-look[aria-pressed='true'] .md-look-pic { outline: 2px solid var(--accent-light); outline-offset: 2px; }
+.md-look-pic i { background: var(--muted2); opacity: .55; border-radius: 2px; }
+.md-look-pic i.w { opacity: .9; }
+.md-look-pic.refined { grid: 10px 1fr 1fr / repeat(3, 1fr); }
+.md-look-pic.refined .w { grid-column: 1 / 4; }
+.md-look-pic.workspace { grid: 1fr 1fr / 22px 1fr 1fr 26px; }
+.md-look-pic.workspace .w { grid-row: 1 / 3; }
+.md-look-pic.gallery { grid: 10px 1fr / 1fr 1.5fr 1fr; }
+.md-look-pic.gallery .w { grid-column: 1 / 4; }
+.md-look-pic.ink { grid: 26px 1fr / repeat(4, 1fr); }
+.md-look-pic.ink i { background: none; border: 2px solid var(--text); border-radius: 0; opacity: 1; }
+.md-look-pic.ink .w { grid-column: 1 / 5; }
+/* The colour cards show their own colours, whatever is in use. */
+.md-look-pic.color { height: 60px; display: flex; align-items: end; padding: 10px; gap: 6px; }
+.md-look-pic.color i { flex: 1; height: 16px; opacity: 1; border-radius: 3px; }
+[data-layout='ink'] .md-look-pic.color i { border-radius: 0; }
+.md-look-pic.color.system { padding: 0; gap: 0; }
+.md-look-pic.color.system i { height: 100%; border-radius: 0; }
+[data-layout='ink'] .md-look[aria-pressed='true'] .md-look-pic { outline: 3px solid var(--strong); }
+[data-layout='ink'] .md-look-pic { background: var(--bg); }
+@media (max-width: 760px) {
+  .md-looks { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 10px; }
+  .md-looks.colors { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .md-look > span:not(.md-look-pic) { display: none; }
+  .md-look-pic { height: 72px; }
+  .md-look-pic.color { height: 48px; }
+}

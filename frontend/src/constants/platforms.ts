@@ -1,6 +1,6 @@
 // Central platform constants - the single source of truth for colours, display
 // names, base URLs and detection. Previously duplicated across App.tsx,
-// DesignPage, DesignModals, ServerSettings and AccountSettings.
+// DesignPage, AddDesigns, the server and account settings.
 //
 // The backend keeps the same table in internal/platforms/platforms.go and cannot
 // import this file; TestPlatformTableMatchesExternalLists fails when the two

@@ -1,0 +1,128 @@
+/* The collections as tiles, and the head and side of a single one. The designs in
+   it are the cards of the library. */
+.md-cl { padding: 0 var(--page-x) 64px; }
+.md-cl-wait { display: grid; place-items: center; min-height: 420px; }
+.md-cl > .md-empty { margin-top: 28px; }
+.md-cl-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 72px; padding: 16px 0; }
+.md-cl-head > .md-h1 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.md-cl-back { margin-left: -8px; }
+.md-cl-rename { width: 320px; font-size: 18px; font-weight: 600; }
+.md-cl-acts { display: flex; align-items: center; gap: 8px; }
+.md-cl-more > .md-lib-caret { display: none; }
+.md-cl-more + .md-lib-pop .md-lib-item > .md-icon { margin: 0; color: inherit; }
+.md-cl-danger { color: var(--danger) !important; }
+.md-cl-tools { display: flex; align-items: center; gap: 8px; margin-bottom: 20px; }
+.md-cl-tools > .md-search { width: 320px; }
+.md-cl-filter { display: grid; gap: 14px; justify-items: start; }
+.md-cl-removing { position: sticky; top: calc(var(--top-h) + 8px); z-index: 20; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 20px; padding: 8px 8px 8px 16px; border: 1px solid var(--accent-light); border-radius: var(--r-md); background: var(--pop); }
+[data-layout='ink'] .md-cl-removing { border: 3px solid var(--strong); }
+
+/* - Tiles - */
+.md-cl-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); gap: 28px 20px; margin: 0; padding: 0; list-style: none; }
+.md-cl-tile { position: relative; min-width: 0; }
+.md-cl-mosaic { display: grid; grid-template: 1fr 1fr / 1fr 1fr; gap: 3px; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 10px; background: var(--bg); }
+.md-cl-mosaic > span { min-width: 0; min-height: 0; display: grid; place-items: center; overflow: hidden; background: var(--bg3); color: var(--muted); }
+.md-cl-mosaic > span:only-child { grid-area: 1 / 1 / 3 / 3; }
+.md-cl-mosaic[data-count='2'] > span, .md-cl-mosaic[data-count='3'] > span:first-child { grid-row: 1 / 3; }
+.md-cl-mosaic img { display: block; width: 100%; height: 100%; object-fit: cover; transition: transform .25s; }
+.md-cl-tile:hover .md-cl-mosaic img { transform: scale(1.03); }
+.md-cl-tile.hidden .md-cl-mosaic { opacity: .55; }
+.md-cl-text { min-width: 0; padding-top: 10px; }
+.md-cl-name { display: block; max-width: 100%; padding: 0; border: 0; background: none; color: var(--text); font: 600 15px/22px var(--font-ui); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; outline: none; }
+/* The name is the button, and its area is the whole tile. */
+.md-cl-name::after { content: ''; position: absolute; inset: 0; border-radius: 10px; }
+.md-cl-name:focus-visible::after { outline: 2px solid var(--accent-light); outline-offset: 3px; }
+.md-cl-text > p { margin: 0; color: var(--muted); }
+.md-cl-hidden > .md-icon { display: inline-block; margin-right: 4px; vertical-align: -2px; }
+.md-cl-go { display: none; }
+
+/* - The design beside the grid in workspace - */
+.md-cl-one.inspecting { display: grid; grid-template-columns: minmax(0, 1fr) 344px; gap: 20px; }
+.md-cl-inspector { position: sticky; top: var(--top-h); align-self: start; height: calc(100vh - var(--top-h)); overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 16px 20px; border-left: 1px solid var(--border); }
+[data-glass] .md-cl-inspector { top: 12px; height: calc(100vh - 24px); margin: 0 12px 12px 0; border: 1px solid var(--border); border-radius: 16px; background: var(--bg2); backdrop-filter: var(--glass); }
+.md-cl-inspector > :is(h2, p) { margin: 0; overflow-wrap: anywhere; }
+.md-cl-inspector > .md-muted { margin-top: -8px; }
+.md-cl-preview { position: relative; aspect-ratio: 4 / 3; display: grid; place-items: center; overflow: hidden; border-radius: var(--r-lg); background: var(--bg3); }
+.md-cl-preview img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.md-cl-pick { margin: auto; display: grid; justify-items: center; gap: 8px; text-align: center; color: var(--muted); }
+.md-cl-pick :is(h2, p) { margin: 0; }
+
+[data-layout='workspace'] .md-cl { padding: 0 20px 48px; }
+@media (min-width: 761px) {
+  [data-layout='workspace'] .md-cl:has(.inspecting) { padding: 0 0 0 20px; }
+  [data-layout='workspace'] .md-cl-main { padding-bottom: 48px; }
+  [data-layout='workspace'] .md-cl-head { min-height: 52px; padding: 8px 0; }
+  [data-layout='workspace'] .md-cl-head > .md-h1 { font-size: 20px; line-height: 28px; }
+  [data-layout='workspace'] .md-cl-head .md-btn { height: 36px; }
+  [data-layout='workspace'] .md-cl-head .md-btn.icon { width: 36px; }
+  /* The sidebar lists the collections already. */
+  [data-layout='workspace'] .md-cl-back { display: none; }
+  [data-layout='workspace'] .md-cl-tiles { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); margin-top: 8px; }
+
+  [data-layout='gallery'] .md-cl-head { min-height: 88px; }
+  [data-layout='gallery'] .md-cl-tiles { grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 32px 28px; }
+  [data-layout='gallery'] .md-cl-mosaic { aspect-ratio: 16 / 10; }
+  [data-layout='gallery'] .md-cl-mosaic[data-count='4'] { grid-template: 1fr 1fr 1fr / 2.1fr 1fr; }
+  [data-layout='gallery'] .md-cl-mosaic[data-count='4'] > span:first-child { grid-row: 1 / 4; }
+}
+[data-layout='gallery'] .md-cl-name { font-size: 18px; line-height: 24px; }
+
+[data-layout='ink'] .md-cl-head { min-height: 88px; }
+[data-layout='ink'] .md-cl-head .md-btn.icon { width: 48px; }
+[data-layout='ink'] .md-cl-tile { border: 3px solid var(--strong); background: var(--bg2); }
+[data-layout='ink'] .md-cl-tile:hover { box-shadow: 6px 6px 0 var(--drop); }
+[data-layout='ink'] .md-cl-mosaic { border-bottom: 3px solid var(--strong); border-radius: 0; background: var(--strong); }
+[data-layout='ink'] .md-cl-text { padding: 10px 14px 12px; }
+[data-layout='ink'] .md-cl-name { font-size: 16px; line-height: 24px; }
+[data-layout='ink'] .md-cl-name::after { border-radius: 0; }
+
+/* - Adding designs to a collection - */
+.md-cl-add.md-cl-add { width: min(560px, 100%); height: min(86vh, 720px); display: flex; flex-direction: column; }
+.md-cl-add > :not(.md-cl-add-list) { flex: none; }
+.md-cl-add-list { flex: 1; min-height: 0; overflow-y: auto; margin: 12px -8px 0; padding: 0 8px; }
+.md-cl-add-list > label { display: flex; align-items: center; gap: 12px; padding: 8px; border-radius: var(--r-md); cursor: pointer; }
+.md-cl-add-list > label:hover { background: var(--bg4); }
+.md-cl-add-list > label.on { background: var(--selected); }
+.md-cl-add-list input { width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
+.md-cl-add-list .thumb { flex: none; width: 56px; height: 42px; display: grid; place-items: center; overflow: hidden; border-radius: var(--r-sm); background: var(--bg3); color: var(--muted); }
+.md-cl-add-list .thumb img { width: 100%; height: 100%; min-height: 0; object-fit: cover; }
+.md-cl-add-list .text { min-width: 0; flex: 1; }
+.md-cl-add-list :is(b, small) { display: block; }
+.md-cl-add-list b { font-weight: 600; }
+.md-cl-add-list small { color: var(--muted); font-size: 13px; }
+.md-cl-add-list label.on small { color: var(--text2); }
+.md-cl-add-list > .note { padding: 24px 0; color: var(--muted); text-align: center; }
+.md-cl-add-list > .md-btn { display: flex; margin: 8px auto 12px; }
+.md-cl-add .md-dialog-actions { align-items: center; margin-top: 16px; }
+.md-cl-add .md-dialog-actions > .md-muted { margin-right: auto; }
+
+@media (max-width: 760px) {
+  .md-cl.md-cl { padding: 0 var(--page-x) 32px; }
+  .md-cl-head { padding: 16px 0 12px; min-height: 0; }
+  .md-cl-back { height: 40px; margin-right: 100%; margin-bottom: -4px; }
+  .md-cl-rename { width: 100%; }
+  .md-cl-one .md-cl-head > .md-spacer, .md-cl > .md-cl-head > .md-muted { display: none; }
+  .md-cl > .md-cl-head > .md-btn { height: 44px; }
+  .md-cl-acts { width: 100%; }
+  .md-cl-acts > .md-btn { flex: 1 1 auto; min-width: 0; padding: 0 10px; }
+  .md-cl-acts > .md-btn > .md-icon { display: none; }
+  .md-cl-acts .md-btn { height: 44px; }
+  .md-cl-acts .md-btn.icon { width: 44px; }
+  .md-cl-tools > .md-search { flex: 1; width: auto; }
+  .md-cl-tools .md-btn { height: 44px; }
+  .md-cl-removing { top: calc(var(--top-h) + 4px); }
+  .md-cl-removing .md-btn { height: 40px; }
+  .md-cl-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 12px; }
+  .md-cl-name, [data-layout='gallery'] .md-cl-name { font-size: 15px; line-height: 20px; }
+  .md-cl-text > p { font-size: 13px; line-height: 18px; }
+  [data-layout='ink'] .md-cl-tiles { gap: 16px; }
+  [data-layout='ink'] .md-cl-text { padding: 8px 10px 10px; }
+  [data-layout='workspace'] .md-cl-tiles { display: block; }
+  [data-layout='workspace'] .md-cl-tile { display: flex; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  [data-layout='workspace'] .md-cl-mosaic { flex: none; width: 72px; gap: 2px; border-radius: var(--r-sm); }
+  [data-layout='workspace'] .md-cl-mosaic .md-icon { width: 20px; }
+  [data-layout='workspace'] .md-cl-text { flex: 1; padding: 0; }
+  [data-layout='workspace'] .md-cl-go { display: block; color: var(--muted); }
+  .md-cl-add.md-cl-add { height: calc(100dvh - 32px); }
+  .md-cl-add .md-dialog-actions > .md-muted { flex: 1 0 100%; }
+}

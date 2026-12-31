@@ -1,12 +1,16 @@
+import { For, Show, createSignal } from 'solid-js'
+import { Icon } from '../Icon'
 import { UserAvatar } from '../UserAvatar'
-import { Card, Err, SaveButton, inp, lbl, mono, sans } from './shared'
 import { useI18n } from '../../i18n/index'
 import { api } from '../../services/api'
-import { For, Show, createSignal } from 'solid-js'
+import { Field, Fields, Notice, SaveButton, Section, ToggleRow } from '../../settings/ui'
 import type { User } from '../../types'
 import { SELECTABLE_DATE_FORMATS, dateFormat, formatDateExample, languageDatePattern, setDateFormat } from '../../utils/datetime'
 import { errorKey } from '../../utils/errorMessage'
-import { isFormDirty, markDirty, resetDirty } from '../../utils/unsavedChanges'
+import { isFormDirty, resetDirty } from '../../utils/unsavedChanges'
+
+/** Each language in its own words, so it is found by whoever needs it. */
+const LANGUAGE_NAMES: Record<string, string> = { en: 'English', de: 'Deutsch' }
 
 /**
  * Account settings tab - displays the user's avatar (with upload/delete),
@@ -26,7 +30,7 @@ export function TabAccount(props: { user: User; translate: any; showToast: (mess
   const [saving, setSaving] = createSignal(false)
   const [err, setErr] = createSignal('')
   const [avatarUploading, setAvatarUploading] = createSignal(false)
-  // The avatar saves on its own, so it must not tie into "Account speichern".
+  // The avatar saves on its own, so it must not tie into the save button.
   // Selecting a file fires input/change events that bubble to the form's
   // markDirty handler; we snapshot the real dirty state before the picker opens
   // and restore it afterwards so the avatar action stays dirty-neutral.
@@ -53,7 +57,9 @@ export function TabAccount(props: { user: User; translate: any; showToast: (mess
     try {
       await api.deleteAvatar(props.user.id)
       props.onUserUpdate({ ...props.user, avatar_url: null })
-    } catch (_) {}
+    } catch (failure: unknown) {
+      props.showToast(props.translate(errorKey(failure)), 'error')
+    }
   }
 
   const save = async () => {
@@ -78,70 +84,54 @@ export function TabAccount(props: { user: User; translate: any; showToast: (mess
     finally { setSaving(false) }
   }
 
+  const field = (key: 'name' | 'email' | 'language' | 'dateFormat') => (event: { currentTarget: { value: string } }) => {
+    const value = event.currentTarget.value
+    setForm(current => ({ ...current, [key]: value }))
+  }
+
   return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '18px' }}>
-      <Err message={err()} />
-      <Card>
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '14px' }}>
-          {/* Avatar with upload overlay */}
-          <div style={{ position: 'relative', 'flex-shrink': '0' }}>
-            <UserAvatar name={props.user.name || '?'} avatarUrl={props.user.avatar_url} size={56} fontSize={20} />
-            <label style={{ position: 'absolute', inset: '0', 'border-radius': '50%', background: 'rgba(0,0,0,0.45)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', cursor: 'pointer', opacity: '0', transition: 'opacity 0.15s' }}
-              onMouseEnter={e => (e.currentTarget.style.opacity = '1')}
-              onMouseLeave={e => (e.currentTarget.style.opacity = '0')}
-              onClick={() => { dirtyBeforeAvatar = isFormDirty() }}>
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-              <input type="file" accept="image/jpeg,image/png,image/webp" style={{ display: 'none' }}
-                onChange={e => { const file = e.currentTarget.files?.[0]; if (file) handleAvatarUpload(file) }} />
-            </label>
-            <Show when={avatarUploading()}>
-              <div style={{ position: 'absolute', inset: '0', 'border-radius': '50%', background: 'rgba(0,0,0,0.5)', display: 'flex', 'align-items': 'center', 'justify-content': 'center' }}>
-                <div style={{ width: '16px', height: '16px', border: '2px solid #fff', 'border-top-color': 'transparent', 'border-radius': '50%', animation: 'spin 0.7s linear infinite' }} />
-              </div>
-            </Show>
-          </div>
-          <div style={{ flex: '1' }}>
-            <div style={{ ...sans, 'font-weight': '600', 'font-size': '14px', color: 'var(--text)' }}>{props.user.name || '-'}</div>
-            <Show when={props.user.avatar_url}>
-              <button onClick={handleAvatarDelete} style={{ background: 'none', border: 'none', ...mono, 'font-size': '11px', color: 'var(--danger, #e63946)', cursor: 'pointer', padding: '0', 'margin-top': '4px' }}>
-                {props.translate('avatar_remove')}
-              </button>
-            </Show>
-          </div>
+    <>
+      <Section title={props.translate('set_profile')}>
+        <div class="md-settings-avatar">
+          <UserAvatar name={props.user.name || '?'} avatarUrl={props.user.avatar_url} size={64} fontSize={24} />
+          <label class="md-btn small" classList={{ busy: avatarUploading() }} onClick={() => { dirtyBeforeAvatar = isFormDirty() }}>
+            <Icon name="upload" size={16} />{props.translate(avatarUploading() ? 'btn_uploading' : 'set_avatar_upload')}
+            <input type="file" class="md-sr" accept="image/jpeg,image/png,image/webp" disabled={avatarUploading()}
+              onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ''; if (file) handleAvatarUpload(file) }} />
+          </label>
+          <Show when={props.user.avatar_url}>
+            <button class="md-btn small quiet" title={props.translate('avatar_remove')} onClick={handleAvatarDelete}>{props.translate('btn_remove')}</button>
+          </Show>
         </div>
-      </Card>
-      <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-        <div><label style={lbl}>{props.translate('field_username')}</label><input style={inp} value={form().name} onInput={e => setForm(currentState => ({ ...currentState, name: e.currentTarget.value }))} /></div>
-        <div><label style={lbl}>{props.translate('field_email')}</label><input style={inp} type="email" value={form().email} onInput={e => setForm(currentState => ({ ...currentState, email: e.currentTarget.value }))} /></div>
-        <div>
-          <label style={lbl}>{props.translate('field_language')}</label>
-          <select style={inp} value={form().language} onChange={e => setForm(currentState => ({ ...currentState, language: e.currentTarget.value }))}>
-            <For each={availableLangs}>{l => <option value={l}>{l.toUpperCase()}</option>}</For>
-          </select>
-        </div>
-        <div>
-          <label style={lbl}>{props.translate('field_date_format')}</label>
-          <select style={inp} value={form().dateFormat} onChange={e => setForm(currentState => ({ ...currentState, dateFormat: e.currentTarget.value }))}>
-            <For each={SELECTABLE_DATE_FORMATS}>{pattern =>
-              // Every entry shows the same day written its own way, so the choice
-              // is made by looking at a date rather than by decoding "MM/DD/YYYY".
-              <option value={pattern}>{formatDateExample(pattern, form().language)}</option>
-            }</For>
-          </select>
-          <div style={{ ...mono, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '5px' }}>{props.translate('field_date_format_hint')}</div>
-        </div>
-        <div>
-          <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', cursor: 'pointer' }}
-            onClick={() => setForm(currentState => ({ ...currentState, translateDesigns: !currentState.translateDesigns }))}>
-            <div style={{ width: '36px', height: '20px', 'border-radius': '10px', background: form().translateDesigns ? 'var(--accent)' : 'var(--border2)', position: 'relative', transition: 'background 0.2s', 'flex-shrink': '0' }}>
-              <div style={{ width: '16px', height: '16px', 'border-radius': '50%', background: '#fff', position: 'absolute', top: '2px', left: form().translateDesigns ? '18px' : '2px', transition: 'left 0.2s', 'box-shadow': '0 1px 4px rgba(0,0,0,0.3)' }} />
-            </div>
-            <span style={{ ...sans, 'font-size': '13px', color: 'var(--text)' }}>{props.translate('field_translate_designs')}</span>
-          </div>
-          <div style={{ ...mono, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '5px' }}>{props.translate('field_translate_designs_hint')}</div>
-        </div>
+        <Fields>
+          <Field label={props.translate('field_username')} autocomplete="username" value={form().name} onInput={field('name')} />
+          <Field label={props.translate('set_email')} type="email" autocomplete="email" value={form().email} onInput={field('email')} />
+        </Fields>
+      </Section>
+      <Section title={props.translate('set_language_dates')} hint={props.translate('field_date_format_hint')}>
+        <Fields>
+          <Field label={props.translate('field_language')} control={id =>
+            <select id={id} class="md-input" value={form().language} onChange={field('language')}>
+              <For each={availableLangs}>{code => <option value={code}>{LANGUAGE_NAMES[code] ?? code.toUpperCase()}</option>}</For>
+            </select>
+          } />
+          <Field label={props.translate('field_date_format')} control={id =>
+            <select id={id} class="md-input" value={form().dateFormat} onChange={field('dateFormat')}>
+              <For each={SELECTABLE_DATE_FORMATS}>{pattern =>
+                // Every entry shows the same day written its own way, so the choice
+                // is made by looking at a date rather than by decoding "MM/DD/YYYY".
+                <option value={pattern}>{formatDateExample(pattern, form().language)}</option>
+              }</For>
+            </select>
+          } />
+        </Fields>
+        <ToggleRow label={props.translate('field_translate_designs')} hint={props.translate('field_translate_designs_hint')}
+          checked={form().translateDesigns} onChange={value => setForm(current => ({ ...current, translateDesigns: value }))} />
+      </Section>
+      <div class="md-settings-save">
+        <Notice>{err()}</Notice>
+        <SaveButton onClick={save} saving={saving()} label={props.translate('set_save_account')} />
       </div>
-      <SaveButton onClick={save} loading={saving()} label={props.translate('btn_save_account')} />
-    </div>
+    </>
   )
 }

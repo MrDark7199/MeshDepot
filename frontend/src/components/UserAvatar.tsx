@@ -1,10 +1,5 @@
-import { Show, createSignal, createEffect } from 'solid-js'
-
-const AVATAR_COLORS = ['#e63946', '#2a9d8f', '#e9c46a', '#f4a261', '#457b9d', '#a8dadc']
-
-export function avatarColor(name: string): string {
-  return AVATAR_COLORS[(name || '?').charCodeAt(0) % AVATAR_COLORS.length]
-}
+import { Show, createEffect, createSignal, on } from 'solid-js'
+import '../settings/controls.css'
 
 interface UserAvatarProps {
   name: string
@@ -13,27 +8,18 @@ interface UserAvatarProps {
   fontSize?: number
 }
 
+/** The user's picture, or their initials while there is none or it fails to load. */
 export function UserAvatar(props: UserAvatarProps) {
-  const sz = () => props.size ?? 42
-  const fs = () => props.fontSize ?? 16
-  const initials = () => (props.name || '?').split(' ').map((w: string) => w[0]).join('').toUpperCase().slice(0, 2)
-  const [imgError, setImgError] = createSignal(false)
-  createEffect(() => { props.avatarUrl; setImgError(false) })
-
-  const fallback = (
-    <div style={{ width: `${sz()}px`, height: `${sz()}px`, 'border-radius': '50%', background: avatarColor(props.name), display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'font-size': `${fs()}px`, 'font-weight': '700', color: '#fff', 'font-family': "'DM Mono',monospace", 'flex-shrink': '0', 'user-select': 'none' }}>
-      {initials()}
-    </div>
-  )
+  const size = () => `${props.size ?? 42}px`
+  const initials = () => (props.name || '?').split(' ').map(word => word[0]).join('').toUpperCase().slice(0, 2)
+  const [failed, setFailed] = createSignal(false)
+  createEffect(on(() => props.avatarUrl, () => setFailed(false)))
 
   return (
-    <Show when={props.avatarUrl && !imgError()} fallback={fallback}>
-      <img
-        src={props.avatarUrl!}
-        style={{ width: `${sz()}px`, height: `${sz()}px`, 'border-radius': '50%', 'object-fit': 'cover', 'flex-shrink': '0' }}
-        alt={props.name}
-        onError={() => setImgError(true)}
-      />
+    <Show when={props.avatarUrl && !failed()} fallback={
+      <div class="md-avatar" style={{ width: size(), height: size(), 'font-size': `${props.fontSize ?? 16}px` }}>{initials()}</div>
+    }>
+      <img class="md-avatar" src={props.avatarUrl!} alt={props.name} style={{ width: size(), height: size() }} onError={() => setFailed(true)} />
     </Show>
   )
 }

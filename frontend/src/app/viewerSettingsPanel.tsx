@@ -1,10 +1,26 @@
-import { Show } from 'solid-js'
-import type { JSX } from 'solid-js'
+import { For, Show } from 'solid-js'
+import { Icon } from '../components/Icon'
+import { Switch } from '../design/controls'
 
 export interface SettingsPanelDeps {
   translate: (key: any, params?: any) => string
   settingsOpen: () => boolean
+  closeSettings: () => void
+  platesUI: () => { name: string; thumbnail?: string; colorIdx: number[] }[]
+  activePlate: () => number
+  selectPlate: (index: number) => void
+  colorGroups: () => { label: string; hex: string }[]
+  setGroupColor: (index: number, hex: string) => void
+  resetColors: () => void
+  /** Two models in the scene, tinted to be told apart: their colours are taken. */
+  isComparing: () => boolean
   isGcode: () => boolean
+  /** The layer slider: how many there are and which one is on top. A count of
+   *  0 or 1 hides the whole control. */
+  gcodeLayerCount: () => number
+  gcodeTopLayer: () => number
+  setGcodeTopLayer: (layer: number) => void
+  gcodeTopHeight: () => number
   bgColor: () => string
   applyBgColor: (hex: string) => void
   gridOn: () => boolean
@@ -22,92 +38,120 @@ export interface SettingsPanelDeps {
   applyGcodeLineColor: (mode: 'heat' | 'custom') => void
   gcodeColor: () => string
   applyGcodeColor: (raw: string) => void
-  segBtnStyle: (active: boolean) => JSX.CSSProperties
-  colorInputStyle: JSX.CSSProperties
 }
 
 /**
- * The viewer's settings panel: background, grid and build plate, plus the
- * G-code display options. A plain function, like splitPanel.
+ * The panel beside the model: plates, colours, build plate, background and the
+ * layers of a g-code. A plain function, like splitPanel.
  */
 export function settingsPanel(deps: SettingsPanelDeps) {
-  const { translate, settingsOpen, isGcode, bgColor, applyBgColor, gridOn, setGrid, bedOn, setBed,
-    bedW, bedL, applyBedSize, bedColor, applyBedColor, gcodeMode, applyGcodeMode, gcodeLineColor,
-    applyGcodeLineColor, gcodeColor, applyGcodeColor, segBtnStyle, colorInputStyle } = deps
+  const { translate, settingsOpen, closeSettings, platesUI, activePlate, selectPlate, colorGroups, setGroupColor,
+    resetColors, isComparing, isGcode, gcodeLayerCount, gcodeTopLayer, setGcodeTopLayer, gcodeTopHeight,
+    bgColor, applyBgColor, gridOn, setGrid, bedOn, setBed, bedW, bedL, applyBedSize, bedColor, applyBedColor,
+    gcodeMode, applyGcodeMode, gcodeLineColor, applyGcodeLineColor, gcodeColor, applyGcodeColor } = deps
+
+  const plateName = (index: number) => platesUI()[index].name || `${translate('viewer_plate')} ${index + 1}`
+  // -1 stands for the whole print, which is where the slider rests.
+  const sliderValue = () => gcodeTopLayer() < 0 ? gcodeLayerCount() - 1 : gcodeTopLayer()
+  const sizeField = (which: 'w' | 'l', value: () => number, label: string) => (
+    <label class="md-viewer-size">
+      <span>{label}</span>
+      <span class="md-unit"><input class="md-input" type="number" min="10" max="2000" value={value()} disabled={!bedOn()}
+        onChange={event => applyBedSize(which, parseFloat(event.currentTarget.value))} /><i>mm</i></span>
+    </label>
+  )
+
   return (
-    <>
-        {/* Settings panel - background colour + optional grid / build-plate overlays */}
-        <Show when={settingsOpen()}>
-          <div style={{ position: 'absolute', top: '14px', right: '14px', background: 'rgba(13,17,23,0.88)', border: '1px solid rgba(255,255,255,0.12)', 'border-radius': '10px', padding: '12px 14px', display: 'flex', 'flex-direction': 'column', gap: '12px', 'min-width': '210px', 'max-width': '260px', 'backdrop-filter': 'blur(6px)', 'box-shadow': '0 8px 24px rgba(0,0,0,0.4)', 'z-index': '6' }}>
-            <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '12px', 'font-weight': '600', color: 'rgba(255,255,255,0.85)' }}>
-              {translate('viewer_settings_title')}
-            </span>
-            {/* Darstellung - nur für generierte Strukturen (G-code): Linien vs. Solid + Farbe. */}
-            <Show when={isGcode()}>
-              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '8px', 'padding-bottom': '10px', 'border-bottom': '1px solid rgba(255,255,255,0.1)' }}>
-                <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '12px', color: 'rgba(255,255,255,0.75)' }}>{translate('viewer_gcode_display')}</span>
-                <div style={{ display: 'flex', gap: '6px' }}>
-                  <button onClick={() => applyGcodeMode('lines')} style={segBtnStyle(gcodeMode() === 'lines')}>{translate('viewer_gcode_lines')}</button>
-                  <button onClick={() => applyGcodeMode('solid')} style={segBtnStyle(gcodeMode() === 'solid')}>{translate('viewer_gcode_solid')}</button>
+    <Show when={settingsOpen()}>
+      <aside class="md-viewer-panel" aria-label={translate('viewer_settings_title')}>
+        <button class="md-btn icon small quiet md-viewer-panel-close" onClick={closeSettings} aria-label={translate('btn_close')}><Icon name="close" size={16} /></button>
+
+        <Show when={platesUI().length > 1}>
+          <section>
+            <h3 class="md-h3">{translate('viewer_plates_title')}</h3>
+            <div class="md-viewer-plates" classList={{ pictures: platesUI().some(plate => plate.thumbnail) }}>
+              <For each={platesUI()}>{(plate, index) => (
+                <button class={activePlate() === index() ? 'on' : ''} aria-pressed={activePlate() === index()} onClick={() => selectPlate(index())} title={plateName(index())}>
+                  <Show when={plate.thumbnail}><img src={plate.thumbnail} alt="" /></Show>
+                  <span class="md-ellipsis">{plateName(index())}</span>
+                  <Show when={plate.colorIdx.length > 0}>
+                    <span class="md-viewer-dots"><For each={plate.colorIdx}>{at => <i style={{ background: colorGroups()[at]?.hex }} />}</For></span>
+                  </Show>
+                </button>
+              )}</For>
+            </div>
+          </section>
+        </Show>
+
+        {/* Filament groups for a multi-colour 3MF, a single colour otherwise. */}
+        <Show when={colorGroups().length > 0 && !isComparing()}>
+          <section>
+            <div class="md-viewer-line">
+              <h3 class="md-h3">{translate('dsgn_filament_colors')}</h3>
+              <button class="md-viewer-link" onClick={resetColors}>{translate('viewer_colors_reset')}</button>
+            </div>
+            <div class="md-viewer-colors">
+              <For each={colorGroups()}>{(group, index) => (
+                <input type="color" value={group.hex} title={group.label} aria-label={group.label} onInput={event => setGroupColor(index(), event.currentTarget.value)} />
+              )}</For>
+            </div>
+          </section>
+        </Show>
+
+        {/* Only a generated path can be drawn as lines or as a solid. */}
+        <Show when={isGcode()}>
+          <section>
+            <h3 class="md-h3">{translate('viewer_gcode_display')}</h3>
+            <div class="md-seg">
+              <button class={gcodeMode() === 'lines' ? 'on' : ''} aria-pressed={gcodeMode() === 'lines'} onClick={() => applyGcodeMode('lines')}>{translate('viewer_gcode_lines')}</button>
+              <button class={gcodeMode() === 'solid' ? 'on' : ''} aria-pressed={gcodeMode() === 'solid'} onClick={() => applyGcodeMode('solid')}>{translate('viewer_gcode_solid')}</button>
+            </div>
+            {/* Lines are coloured by height or in one colour, a solid only in one. */}
+            <Show when={gcodeMode() === 'lines'}>
+              <div class="md-viewer-line">
+                <div class="md-seg">
+                  <button class={gcodeLineColor() === 'heat' ? 'on' : ''} aria-pressed={gcodeLineColor() === 'heat'} onClick={() => applyGcodeLineColor('heat')}>{translate('viewer_gcode_heat')}</button>
+                  <button class={gcodeLineColor() === 'custom' ? 'on' : ''} aria-pressed={gcodeLineColor() === 'custom'} onClick={() => applyGcodeLineColor('custom')}>{translate('viewer_gcode_custom')}</button>
                 </div>
-                {/* Linien: Höhen-Gradient („Heat") oder eigene Farbe. */}
-                <Show when={gcodeMode() === 'lines'}>
-                  <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px' }}>
-                    <div style={{ display: 'flex', gap: '6px', flex: '1' }}>
-                      <button onClick={() => applyGcodeLineColor('heat')} style={segBtnStyle(gcodeLineColor() === 'heat')}>{translate('viewer_gcode_heat')}</button>
-                      <button onClick={() => applyGcodeLineColor('custom')} style={segBtnStyle(gcodeLineColor() === 'custom')}>{translate('viewer_gcode_custom')}</button>
-                    </div>
-                    <Show when={gcodeLineColor() === 'custom'}>
-                      <input type="color" value={gcodeColor()} onInput={e => applyGcodeColor(e.currentTarget.value)} style={colorInputStyle} />
-                    </Show>
-                  </div>
-                </Show>
-                {/* Solid: feste Farbe. */}
-                <Show when={gcodeMode() === 'solid'}>
-                  <label style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px', cursor: 'pointer' }}>
-                    <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '12px', color: 'rgba(255,255,255,0.75)' }}>{translate('viewer_gcode_color')}</span>
-                    <input type="color" value={gcodeColor()} onInput={e => applyGcodeColor(e.currentTarget.value)} style={colorInputStyle} />
-                  </label>
+                <Show when={gcodeLineColor() === 'custom'}>
+                  <input type="color" value={gcodeColor()} aria-label={translate('viewer_gcode_color')} onInput={event => applyGcodeColor(event.currentTarget.value)} />
                 </Show>
               </div>
             </Show>
-            {/* Background colour */}
-            <label style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px', cursor: 'pointer' }}>
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '12px', color: 'rgba(255,255,255,0.75)' }}>{translate('viewer_bg_title')}</span>
-              <input type="color" value={bgColor()} onInput={e => applyBgColor(e.currentTarget.value)}
-                style={{ width: '26px', height: '26px', 'min-width': '26px', padding: '0', border: '1px solid rgba(255,255,255,0.2)', 'border-radius': '6px', background: 'none', cursor: 'pointer' }} />
-            </label>
-            {/* Grid (XYZ) overlay */}
-            <label style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px', cursor: 'pointer' }}>
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '12px', color: 'rgba(255,255,255,0.75)' }}>{translate('viewer_grid_toggle')}</span>
-              <input type="checkbox" checked={gridOn()} onChange={e => setGrid(e.currentTarget.checked)}
-                style={{ width: '16px', height: '16px', 'accent-color': '#4a90d9', cursor: 'pointer' }} />
-            </label>
-            {/* Build-plate overlay */}
-            <label style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'space-between', gap: '10px', cursor: 'pointer' }}>
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '12px', color: 'rgba(255,255,255,0.75)' }}>{translate('viewer_bed_toggle')}</span>
-              <input type="checkbox" checked={bedOn()} onChange={e => setBed(e.currentTarget.checked)}
-                style={{ width: '16px', height: '16px', 'accent-color': '#4a90d9', cursor: 'pointer' }} />
-            </label>
-            {/* Build-plate footprint (width × length in mm) */}
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'padding-left': '4px', opacity: bedOn() ? '1' : '0.5' }}>
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '11px', color: 'rgba(255,255,255,0.55)', 'flex-shrink': '0' }}>{translate('viewer_bed_size')}</span>
-              <input type="number" min="10" max="2000" value={bedW()} onChange={e => applyBedSize('w', parseFloat(e.currentTarget.value))}
-                title={translate('viewer_bed_width')} class="stlv-num"
-                style={{ width: '52px', padding: '3px 6px', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.15)', 'border-radius': '6px', color: '#fff', 'font-size': '12px', 'font-family': "'DM Mono',monospace", 'text-align': 'right', 'color-scheme': 'dark' }} />
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '11px', color: 'rgba(255,255,255,0.55)' }}>×</span>
-              <input type="number" min="10" max="2000" value={bedL()} onChange={e => applyBedSize('l', parseFloat(e.currentTarget.value))}
-                title={translate('viewer_bed_length')} class="stlv-num"
-                style={{ width: '52px', padding: '3px 6px', background: 'rgba(255,255,255,0.06)', border: '1px solid rgba(255,255,255,0.15)', 'border-radius': '6px', color: '#fff', 'font-size': '12px', 'font-family': "'DM Mono',monospace", 'text-align': 'right', 'color-scheme': 'dark' }} />
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '11px', color: 'rgba(255,255,255,0.55)' }}>mm</span>
-            </div>
-            {/* Build-plate colour - visually subordinated under the plate toggle, like the size row. */}
-            <label style={{ display: 'flex', 'align-items': 'center', gap: '6px', 'padding-left': '4px', cursor: 'pointer', opacity: bedOn() ? '1' : '0.5' }}>
-              <span style={{ 'font-family': "'DM Sans',sans-serif", 'font-size': '11px', color: 'rgba(255,255,255,0.55)', 'flex-shrink': '0' }}>{translate('viewer_bed_color')}</span>
-              <input type="color" value={bedColor()} onInput={e => applyBedColor(e.currentTarget.value)} style={colorInputStyle} />
-            </label>
-          </div>
+            <Show when={gcodeMode() === 'solid'}>
+              <label class="md-viewer-line"><span>{translate('viewer_gcode_color')}</span>
+                <input type="color" value={gcodeColor()} onInput={event => applyGcodeColor(event.currentTarget.value)} /></label>
+            </Show>
+          </section>
         </Show>
-    </>
+
+        <section>
+          <h3 class="md-h3">{translate('viewer_bed_toggle')}</h3>
+          <div class="md-viewer-line"><span>{translate('dsgn_show_bed')}</span><Switch checked={bedOn()} onChange={setBed} label={translate('dsgn_show_bed')} /></div>
+          <div class="md-viewer-line"><span>{translate('dsgn_grid')}</span><Switch checked={gridOn()} onChange={setGrid} label={translate('dsgn_grid')} /></div>
+          <div class="md-viewer-sizes">
+            {sizeField('w', bedW, translate('dsgn_width'))}
+            {sizeField('l', bedL, translate('dsgn_length'))}
+          </div>
+          <label class="md-viewer-line"><span>{translate('viewer_bed_color')}</span>
+            <input type="color" value={bedColor()} onInput={event => applyBedColor(event.currentTarget.value)} /></label>
+          <label class="md-viewer-line"><span>{translate('viewer_bg_title')}</span>
+            <input type="color" value={bgColor()} onInput={event => applyBgColor(event.currentTarget.value)} /></label>
+        </section>
+
+        {/* Only when there is more than one layer to choose between. */}
+        <Show when={isGcode() && gcodeLayerCount() > 1}>
+          <section>
+            <h3 class="md-h3">{translate('viewer_layers_title')}</h3>
+            <input type="range" min="0" max={gcodeLayerCount() - 1} step="1" value={sliderValue()} title={translate('viewer_layer_hint')} aria-label={translate('viewer_layers_title')}
+              onInput={event => setGcodeTopLayer(parseInt(event.currentTarget.value, 10))} />
+            <div class="md-viewer-line md-muted">
+              <span>{translate('dsgn_layer_of', { layer: sliderValue() + 1, count: gcodeLayerCount() })}</span>
+              <span>{gcodeTopHeight().toFixed(2)} mm</span>
+            </div>
+          </section>
+        </Show>
+      </aside>
+    </Show>
   )
 }

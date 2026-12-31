@@ -87,6 +87,9 @@ export function createDownloadQueueStore(deps: DownloadQueueDeps) {
       try {
         const response = await api.getQueue()
         const current: QueueItem[] = response.data || []
+        // The queue page reads the full list, and its progress bars should move
+        // with this loop rather than with the slower refresh.
+        setQueue(reconcile(current, { key: 'id', merge: true }))
 
         // Process each finished job exactly once
         let needsReload = false
@@ -147,6 +150,12 @@ export function createDownloadQueueStore(deps: DownloadQueueDeps) {
   }
   onCleanup(() => { if (watchTimer !== null) clearInterval(watchTimer) })
 
+  /** Takes an entry off both lists at once instead of waiting for the next poll. */
+  const forget = (queueId: number) => {
+    setJobs(reconcile(jobs.filter(job => job.id !== queueId)))
+    setQueue(reconcile(queue.filter(item => item.id !== queueId)))
+  }
+
   const retry = async (queueId: number) => {
     try {
       await api.retryDownload(queueId)
@@ -170,14 +179,14 @@ export function createDownloadQueueStore(deps: DownloadQueueDeps) {
   const cancel = async (queueId: number) => {
     try {
       await api.cancelDownload(queueId)
-      setJobs(reconcile(jobs.filter(job => job.id !== queueId)))
+      forget(queueId)
     } catch { /* ignore - the job may have finished just before the cancel */ }
   }
 
   const dismiss = async (queueId: number) => {
     try {
       await api.dismissDownload(queueId)
-      setJobs(reconcile(jobs.filter(job => job.id !== queueId)))
+      forget(queueId)
     } catch { /* ignore */ }
   }
 

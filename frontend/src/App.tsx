@@ -3,9 +3,13 @@ import { useAuth } from './services/AuthContext'
 import { useI18n } from './i18n/index'
 import LoginPage from './pages/LoginPage'
 import SharePage from './pages/SharePage'
-import { AddDesignModal } from './components/DesignModals'
-import { AccountSettingsModal, ForcePasswordChangeModal } from './components/AccountSettings'
-import { ServerSettingsModal } from './components/ServerSettings'
+import WelcomePage from './pages/WelcomePage'
+import { isLayoutChosen } from './ThemeContext'
+import { ForcePasswordChangeModal } from './components/AccountSettings'
+import { QueuePage } from './pages/QueuePage'
+import { SettingsPage } from './pages/SettingsPage'
+import { AppShell } from './shell/AppShell'
+import type { AppView, ShellDeps } from './shell/AppShell'
 import { DesignPage } from './components/DesignPage'
 import { api } from './services/api'
 import type { Design, DesignID, Tag, QueueBlock, DownloadJob, Filters, Collection } from './types'
@@ -15,29 +19,25 @@ import { createDownloadQueueStore } from './hooks/useDownloadQueue'
 import { displayName } from './utils/designText'
 import { errorKey } from './utils/errorMessage'
 import { formatDateTime } from './utils/datetime'
-import { navBar, navLogo, navGlobalActions, type NavBarDeps } from './app/navBar'
 import { gridMain, type GridMainDeps } from './app/gridMain'
 import { CollectionsPage } from './components/CollectionsPage'
 import { ConfirmDiscardModal, ConfirmModal } from './components/ConfirmModals'
 import { FilterModal } from './components/FilterModal'
-import { QueuePanel } from './components/QueuePanel'
 import { Toast } from './components/Toast'
 import { globalStyles } from './styles/globalStyles'
 import { makeTranslateError } from './utils/authError'
+import { isNarrow } from './hooks/useNarrow'
+import { guardClose, isFormDirty } from './utils/unsavedChanges'
 
 /** Base interval of the single background-poll ticker (see the onMount loop in MainApp). */
 const POLL_TICK_MS = 2000
 
-/** Possible top-level views. */
-type AppView = 'grid' | 'design' | 'collections'
-
 /**
  * Root authenticated application shell.
  *
- * Manages the global navigation state (grid / design detail / collections),
- * the sticky navigation bar with search/filter/sync-all controls and all
- * top-level modals (AddDesign, SyncModal, FilterModal, AccountSettings,
- * ServerSettings).
+ * Manages the global navigation state (library / design / collections / queue /
+ * settings) and the modals shared by them. The frame around the pages - bar,
+ * sidebar or phone tabs, depending on the theme - is {@link AppShell}.
  *
  * The three self-contained background areas live in their own stores and are
  * only wired up here: {@link createNotificationsStore} (bell),
@@ -70,14 +70,13 @@ function MainApp() {
   const [openDesignId, setOpenDesignId] = createSignal<DesignID | null>(deepLinkDesignId || null)
   const [openInEditMode, setOpenInEditMode] = createSignal(false)
   const [openCollectionId, setOpenCollectionId] = createSignal<number | null>(null)
+  // Set by the sidebar's plus: the collections open with the form for a new one.
+  const [createCollection, setCreateCollection] = createSignal(false)
   const [designs, setDesigns] = createSignal<Design[]>([])
   const [loading, setLoading] = createSignal(true)
   const [search, setSearch] = createSignal('')
   const [showUser, setShowUser] = createSignal(false)
-  const [showAdd, setShowAdd] = createSignal(false)
-  const [showAccountSettings, setShowAccountSettings] = createSignal(false)
-  const [accountSettingsTab, setAccountSettingsTab] = createSignal('account')
-  const [showServerSettings, setShowServerSettings] = createSignal(false)
+  const [settingsTab, setSettingsTab] = createSignal('account')
   const [toast, setToast] = createSignal('')
   const [toastVariant, setToastVariant] = createSignal('success')
   const [showFilters, setShowFilters] = createSignal(false)
@@ -209,19 +208,28 @@ function MainApp() {
     onCleanup(() => document.removeEventListener('mousedown', handler))
   })
 
+  // Whether the newest loadDesigns() failed; one that was overtaken has no say.
+  // The designs already on screen stay, so the grid can go on showing them.
+  const [loadFailed, setLoadFailed] = createSignal(false)
+  let latestLoad = 0
+
   /**
    * Fetches designs from the API using the given search query and filters.
    * Logs out the user automatically if a 401 Unauthorized error is returned.
    */
   const loadDesigns = async (q = '', f?: Filters, p?: number, pp?: number) => {
     setLoading(true)
+    const run = ++latestLoad
     const activePage = p  ?? page()
     const activePerPage = pp ?? perPage()
     try {
       const response = await api.getDesigns(q, f ?? filters(), activePage, activePerPage, { field: sortField(), dir: sortDir() })
+      // Overtaken by a newer search or filter: its answer is the one to show.
+      if (run !== latestLoad) return
       setDesigns(response.data?.items || [])
       setTotalDesigns(response.data?.total ?? 0)
-    } catch { } finally { setLoading(false) }
+      setLoadFailed(false)
+    } catch { if (run === latestLoad) setLoadFailed(true) } finally { if (run === latestLoad) setLoading(false) }
   }
 
   /**
@@ -360,11 +368,34 @@ function MainApp() {
    * handler can restore the collections view on Back - otherwise a clean URL is
    * indistinguishable from the grid and Back would always fall back to the grid.
    */
-  const openCollections = (id: number | null = null) => {
-    if (id != null) setOpenCollectionId(id)
+  const openCollections = (id: number | null = null, create = false) => {
+    const isOpen = view() === 'collections' && openCollectionId() === id
+    setCreateCollection(create)
+    setOpenCollectionId(id)
     setView('collections'); window.scrollTo(0, 0)
-    history.pushState({ view: 'collections', collectionId: id }, '', window.location.pathname)
+    // Already there: another entry would only make Back do nothing.
+    if (!isOpen) history.pushState({ view: 'collections', collectionId: id }, '', window.location.pathname)
   }
+
+  /** Opens the page for adding designs and watching their downloads. */
+  const openQueue = () => {
+    const isOpen = view() === 'queue'
+    setView('queue'); window.scrollTo(0, 0)
+    if (!isOpen) history.pushState({ view: 'queue' }, '', window.location.pathname)
+  }
+
+  /** Opens the settings on the given tab. Changing tabs later adds no history. */
+  const openSettings = (tab?: string) => {
+    const isOpen = view() === 'settings'
+    if (tab) setSettingsTab(tab)
+    setView('settings'); window.scrollTo(0, 0)
+    // On a phone the entry matters even then: it leads back to the list of tabs.
+    if (!isOpen || isNarrow()) history.pushState({ view: 'settings' }, '', window.location.pathname)
+  }
+
+  // A platform account can only be added in the settings, so its state is read
+  // again on the way out of them.
+  createEffect(on(view, (_, previous) => { if (previous === 'settings') loadPlatformAccountState() }, { defer: true }))
 
   /**
    * Navigates to the grid ("home") and keeps history.state in sync with the
@@ -385,10 +416,21 @@ function MainApp() {
     const onPop = (e: PopStateEvent) => {
       const st = e.state as { view?: string; designId?: DesignID; collectionId?: number } | null
       const urlId = new URLSearchParams(window.location.search).get('design') || ''
+      // The browser has already gone back. With something unsaved the entry is put
+      // back, and left again once the question is answered. Between the tabs of
+      // the settings the settings page sees to it itself.
+      if (isFormDirty() && (view() === 'design' || view() === 'settings') && st?.view !== view()) {
+        if (view() === 'design') history.pushState({ view: 'design', designId: openDesignId() }, '', `${window.location.pathname}?design=${openDesignId()}`)
+        else history.pushState({ view: 'settings', settingsTab: settingsTab() }, '', window.location.pathname)
+        guardClose(translate('confirm_discard_changes'), () => history.back())
+        return
+      }
       if (st?.view === 'collections') {
         setOpenInEditMode(false)
-        if (st.collectionId != null) setOpenCollectionId(st.collectionId)
+        setOpenCollectionId(st.collectionId ?? null)
         setView('collections'); window.scrollTo(0, 0)
+      } else if (st?.view === 'queue' || st?.view === 'settings') {
+        setView(st.view); window.scrollTo(0, 0)
       } else if (st?.view === 'design' || urlId) {
         setOpenInEditMode(false); setOpenDesignId(st?.designId ?? urlId); setView('design'); window.scrollTo(0, 0)
       } else if (view() !== 'grid') {
@@ -448,28 +490,32 @@ function MainApp() {
 
   const setUserDropdownRef = (element: HTMLDivElement) => { userDropdownRef = element }
 
-  const navBarDeps: NavBarDeps = {
-    translate, user, logout, search, setSearch, hasActive, viewMode, setViewMode,
-    visibleDownloadJobs, hasPlatformAccount, showUser, setShowUser, setShowAdd, setShowFilters,
-    setShowSyncAllConfirm, setShowAccountSettings, setShowServerSettings, openCollections,
-    goToGrid, downloads, notifs, setUserDropdownRef,
+  const shellDeps: ShellDeps = {
+    view, user, logout, search, setSearch, goToGrid, openCollections, openQueue, openSettings,
+    filters, setFilters, allTags, allCollections, openCollectionId, totalDesigns,
+    showUser, setShowUser, setUserDropdownRef, downloads, notifs,
   }
 
   const gridMainDeps: GridMainDeps = {
     translate, loading, designs, sortedDesigns, visibleDownloadJobs, viewMode, sortField,
     sortDir, toggleSort, page, perPage, totalDesigns, setPage, loadDesigns, search, filters,
-    openDesign, syncOne, setAccountSettingsTab, setShowAccountSettings, downloads, sync,
+    openDesign, syncOne, openSettings, openQueue, downloads, sync, setSearch, setFilters, setViewMode,
+    setShowFilters, allTags, allCollections, openCollections, hasPlatformAccount,
+    askSyncAll: () => setShowSyncAllConfirm(true),
+    showToast, loadFailed,
+    retryLoad: () => { loadDesigns(search(), filters()); loadTags(); loadCollections() },
+    // One call for both, so that changing both loads the list once.
+    applyView: ({ sort, perPage: size }) => {
+      if (sort) { setSortField(sort.field); setSortDir(sort.dir) }
+      if (size) setPerPage(size)
+      setPage(1); loadDesigns(search(), filters(), 1)
+    },
+    collectionsChanged: loadCollections,
   }
 
   const commonModals = () => (
     <>
       <ConfirmDiscardModal />
-      <Show when={showAccountSettings()}>
-        <AccountSettingsModal user={user()!} onClose={() => { setShowAccountSettings(false); loadPlatformAccountState() }} showToast={showToast} onUserUpdate={updateUser} initialTab={accountSettingsTab()} />
-      </Show>
-      <Show when={showServerSettings()}>
-        <ServerSettingsModal user={user()!} onClose={() => setShowServerSettings(false)} showToast={showToast} />
-      </Show>
       <Show when={showSyncAllConfirm()}>
         <ConfirmModal
           title={translate('sync_all_confirm_title')}
@@ -498,16 +544,13 @@ function MainApp() {
 
   // - Single reactive return - all views rendered with Show for SolidJS reactivity -
   return (
-    <div style={{ 'min-height': '100vh', background: 'var(--bg)' }}>
+    <AppShell deps={shellDeps}>
       <style>{globalStyles}</style>
       <Toast message={toast()} variant={toastVariant()} />
 
       {/* Design detail page */}
       <Show when={view() === 'design' && !!openDesignId()}>
-        {/* No navigation bar here: the design page draws one bar of its own and
-            is handed the two pieces that belong to every page. */}
         <DesignPage designId={openDesignId()!}
-          chrome={{ logo: () => navLogo(navBarDeps), globalActions: () => navGlobalActions(navBarDeps) }}
           initialEditMode={openInEditMode()}
           onBack={() => {
             // If this design was opened via an in-app push (from grid or a
@@ -543,41 +586,39 @@ function MainApp() {
 
       {/* Collections view */}
       <Show when={view() === 'collections'}>
-        {navBar(navBarDeps, true)}
-        <CollectionsPage collections={allCollections()} onBack={() => history.back()} showToast={showToast}
-          onChanged={loadCollections} onOpenDesign={openDesignById}
-          initialCollectionId={openCollectionId()} onInitialCollectionHandled={() => setOpenCollectionId(null)} />
+        <CollectionsPage collections={allCollections()} showToast={showToast} onChanged={loadCollections} onOpenDesign={openDesignById}
+          startCreating={createCollection()} onCreatingStarted={() => setCreateCollection(false)}
+          openId={openCollectionId()} onOpenCollection={openCollections} sync={sync} />
         {commonModals()}
       </Show>
 
       {/* Main grid */}
       <Show when={view() === 'grid'}>
-        {navBar(navBarDeps)}
         {gridMain(gridMainDeps)}
 
-        <Show when={showAdd()}>
-          <AddDesignModal onClose={() => setShowAdd(false)} onSaved={async (designId) => { await loadDesigns(search()); loadTags(); if (designId) openDesignById(designId, true) }} showToast={showToast} onOpenAccountSettings={(tab?: string) => { setShowAdd(false); setAccountSettingsTab(tab || 'account'); setShowAccountSettings(true) }}
-            onQueued={(url, platform) => {
-              showToast(translate('toast_download_queued'))
-              const placeholder: DownloadJob = { id: -Date.now(), status: 'pending', source_url: url, platform }
-              downloads.startPolling([placeholder])
-            }}
-            />
-        </Show>
         <Show when={showFilters()}>
-          <FilterModal filters={filters()} setFilters={setFilters} allTags={allTags()} onClose={() => setShowFilters(false)} perPage={perPage()} onPerPageChange={pp => { setPerPage(pp); setPage(1); loadDesigns(search(), filters(), 1, pp) }} />
-        </Show>
-        <Show when={downloads.panelOpen()}>
-          <QueuePanel queue={downloads.queue} onClose={() => downloads.setPanelOpen(false)} onCancel={downloads.cancel} onRetry={downloads.retry} onRetryAll={() => downloads.retryAll(visibleDownloadJobs().filter(job => job.status === 'failed'))} onDismiss={downloads.dismiss} onOpenSettings={() => { setAccountSettingsTab('platforms'); setShowAccountSettings(true) }} />
+          <FilterModal deps={gridMainDeps} filters={filters()} setFilters={setFilters} allTags={allTags()} onClose={() => setShowFilters(false)} />
         </Show>
         {commonModals()}
       </Show>
-    </div>
+
+      <Show when={view() === 'queue'}>
+        <QueuePage downloads={downloads} showToast={showToast} onOpenSettings={openSettings} onOpenDesign={openDesignById}
+          onSaved={designId => { loadDesigns(search()); loadTags(); if (designId) openDesignById(designId, true) }} />
+        {commonModals()}
+      </Show>
+
+      <Show when={view() === 'settings'}>
+        <SettingsPage user={user()!} tab={settingsTab()} onTab={setSettingsTab} showToast={showToast} onUserUpdate={updateUser} />
+        {commonModals()}
+      </Show>
+    </AppShell>
   )
 }
 
 export default function App() {
   const {user, updateUser, loading} = useAuth()
+  const [lookChosen, setLookChosen] = createSignal(isLayoutChosen())
   // A share link is answered before anything asks for a session: whoever opens
   // it has no account, and the token in the URL is the whole authorisation.
   const shareToken = new URLSearchParams(window.location.search).get('share') || ''
@@ -592,13 +633,15 @@ export default function App() {
             an empty page with only its back button. Mounting after the change
             lets them load the way they always do. */}
         <Show when={!user()!.must_change_password} fallback={
-          <div style={{ 'min-height': '100vh', background: 'var(--bg)' }}>
+          <div style={{ 'min-height': '100vh' }}>
             <style>{globalStyles}</style>
             <ForcePasswordChangeModal user={user()!}
               onChanged={() => updateUser({ ...user()!, must_change_password: false })} />
           </div>
         }>
-          <MainApp />
+          <Show when={lookChosen()} fallback={<WelcomePage onDone={() => setLookChosen(true)} />}>
+            <MainApp />
+          </Show>
         </Show>
       </Show>
     </Show>

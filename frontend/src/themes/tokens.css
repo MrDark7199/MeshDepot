@@ -1,0 +1,176 @@
+/*
+ * Every colour, radius and font of the app, in one place.
+ *
+ * Two independent settings meet here. data-layout (refined, workspace, gallery,
+ * ink) decides how the app is built, data-color (light, dark, tokyo, sunny) how it
+ * is coloured. Both sit on <html>, put there by ThemeContext, which adds data-glass
+ * for the two colour sets whose surfaces are translucent.
+ *
+ * Everything is wrapped in :where(), which gives it no specificity at all: an
+ * account's own stylesheet wins with a plain `:root { --accent: ... }`.
+ */
+:where(html) {
+  --font-ui: 'DM Sans', system-ui, -apple-system, sans-serif;
+  --font-head: var(--font-ui);
+  --font-label: var(--font-ui);
+  --font-code: 'DM Mono', ui-monospace, monospace;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-pill: 999px;
+  --edge: 1px;
+  --solid-danger: #b3261e; --on-solid-danger: #fff;
+  --page-x: 32px;
+  --top-h: 64px;
+  --shadow: 0 12px 40px rgba(0, 0, 0, .28);
+}
+
+/* - Colours ------------------------------------------------------------- */
+:where(html) {
+  --bg: #141414; --bg2: #1c1c1c; --bg3: #232323; --bg4: #282828; --pop: #232323;
+  --surface: #1c1c1c; --border: #303030; --border2: #4a4a4a;
+  --text: #f1f1f1; --text2: #c4c4c4; --text3: #b4b4b4; --muted: #a0a0a0; --muted2: #8d8d8d; --muted3: #7a7a7a;
+  --accent: #15803d; --accent-light: #5ccb87; --accent-hover: #126c34; --on-accent: #fff;
+  --selected: #1d3527; --nav-bg: #141414; --input-bg: #141414; --scrollbar: #3a3a3a;
+  --danger: #ff9a94; --danger-bg: #351d1c; --danger-border: #6b3532;
+  --success: #5ccb87; --success-bg: #1d3527; --success-border: #2c6b45;
+  --warn: #ecbb5c; --warn-bg: #33290f; --star: #d89a1f; --avatar: #2f6d74; --on-avatar: #fff;
+  --strong: var(--border); --on-strong: #141414;
+  --page: var(--bg);
+  --logo-cradle: #15803d; --logo-cube: #ff9a4a; --logo-nozzle: #7cc4f2;
+  --logo-text: var(--accent-light);
+}
+:where(html[data-color='light']) {
+  --bg: #fff; --bg2: #f4f5f4; --bg3: #f4f5f4; --bg4: #e9ebe9; --pop: #fff;
+  --surface: #f4f5f4; --border: #dfe2e0; --border2: #b9beba;
+  --text: #191c1a; --text2: #444a46; --text3: #535955; --muted: #626864; --muted2: #6b716d; --muted3: #787e7a;
+  --accent: #15803d; --accent-light: #12703a; --accent-hover: #126c34; --on-accent: #fff;
+  --selected: #e2f1e7; --nav-bg: #fff; --input-bg: #fff; --scrollbar: #c3c8c4;
+  --danger: #b3261e; --danger-bg: #fdeeec; --danger-border: #eec1bd;
+  --success: #12703a; --success-bg: #e2f1e7; --success-border: #b3dac1;
+  --warn: #7d5200; --warn-bg: #fdf3dc; --on-strong: #fff;
+  --shadow: 0 12px 40px rgba(20, 30, 24, .16);
+}
+:where(html[data-color='tokyo']) {
+  --solid-danger: #f7768e; --on-solid-danger: #16161e;
+  --panel: #1f2335; --panel-glass: rgba(31, 35, 53, .86); --btn-glass: rgba(86, 95, 137, .24);
+  --bg: #1a1b26; --bg2: rgba(52, 59, 88, .42); --bg3: rgba(52, 59, 88, .42); --bg4: rgba(86, 95, 137, .38); --pop: #24283b;
+  --surface: rgba(52, 59, 88, .42); --border: rgba(169, 177, 214, .16); --border2: rgba(169, 177, 214, .36);
+  --text: #dfe5ff; --text2: #c0caf5; --text3: #bac3ea; --muted: #b2badd; --muted2: #a3acd2; --muted3: #969fc6;
+  --accent: #7aa2f7; --accent-light: #9dbeff; --accent-hover: #8fb1fa; --on-accent: #16161e;
+  --selected: rgba(122, 162, 247, .24); --nav-bg: rgba(31, 35, 53, .58); --input-bg: rgba(22, 22, 34, .55); --scrollbar: #565f89;
+  --danger: #ffaaba; --danger-bg: rgba(247, 118, 142, .18); --danger-border: rgba(247, 118, 142, .42);
+  --success: #9ece6a; --success-bg: rgba(158, 206, 106, .16); --success-border: rgba(158, 206, 106, .4);
+  --warn: #e8bd7c; --warn-bg: rgba(224, 175, 104, .16); --star: #e0af68; --avatar: #bb9af7; --on-avatar: #16161e;
+  --on-strong: #16161e;
+  --glass: blur(22px) saturate(1.3);
+  --page:
+    radial-gradient(900px 700px at 88% 4%, #443579 0, transparent 68%),
+    radial-gradient(1000px 760px at 4% 96%, #1b4a68 0, transparent 66%),
+    radial-gradient(760px 620px at 52% 58%, #33407e 0, transparent 70%),
+    #1a1b26;
+  --logo-cradle: #7aa2f7; --logo-cube: #ff9e64; --logo-nozzle: #7dcfff;
+  --logo-text: #bb9af7;
+}
+:where(html[data-color='sunny']) {
+  --solid-danger: #ff8a80; --on-solid-danger: #241208;
+  --panel: #38211f; --panel-glass: rgba(56, 33, 31, .9); --btn-glass: rgba(160, 90, 58, .26);
+  --bg: #22141a; --bg2: rgba(104, 54, 40, .4); --bg3: rgba(104, 54, 40, .4); --bg4: rgba(140, 76, 48, .34); --pop: #38211f;
+  --surface: rgba(104, 54, 40, .4); --border: rgba(255, 205, 165, .17); --border2: rgba(255, 205, 165, .38);
+  --text: #fff0e3; --text2: #fbd9c0; --text3: #f3cfb5; --muted: #efcdb5; --muted2: #efccb3; --muted3: #ecc8ae;
+  --accent: #ff9d4d; --accent-light: #ffc18a; --accent-hover: #ffb273; --on-accent: #241208;
+  --selected: rgba(255, 157, 77, .15); --nav-bg: rgba(58, 30, 28, .62); --input-bg: rgba(34, 18, 20, .52); --scrollbar: #8a5a45;
+  --danger: #ffc2be; --danger-bg: rgba(255, 100, 100, .18); --danger-border: rgba(255, 120, 120, .45);
+  --success: #bfe08a; --success-bg: rgba(170, 210, 110, .16); --success-border: rgba(170, 210, 110, .4);
+  --warn: #ffd27a; --warn-bg: rgba(255, 200, 90, .16); --star: #ffc24d; --avatar: #d3a4f0; --on-avatar: #241208;
+  --on-strong: #241208;
+  --glass: blur(22px) saturate(1.3);
+  --page:
+    radial-gradient(900px 700px at 88% 4%, #75330f 0, transparent 68%),
+    radial-gradient(1000px 760px at 4% 96%, #5a1e37 0, transparent 66%),
+    radial-gradient(760px 620px at 52% 58%, #4d271a 0, transparent 70%),
+    #22141a;
+  --logo-cradle: #ff9d4d; --logo-cube: #ffd166; --logo-nozzle: #d3a4f0;
+  --logo-text: #ffb36b;
+}
+
+/* - Gallery: more air ---------------------------------------------------- */
+:where(html[data-layout='gallery']) { --r-md: 8px; --r-lg: 12px; --page-x: 48px; --top-h: 72px; }
+
+/* - Ink: hard edges, its own palette -------------------------------------- */
+:where(html[data-layout='ink']) {
+  --solid-danger: var(--accent); --on-solid-danger: var(--on-accent);
+  --font-ui: 'Inter Variable', Inter, system-ui, sans-serif;
+  --font-head: Anton, Impact, sans-serif;
+  --font-label: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  --font-code: var(--font-label);
+  --r-xs: 0; --r-sm: 0; --r-md: 0; --r-lg: 0; --r-pill: 0;
+  --edge: 3px; --page-x: 48px; --top-h: 67px;
+  --bg: #0b0b0d; --bg2: #16161a; --bg3: #16161a; --bg4: #212127; --pop: #16161a;
+  --surface: #16161a; --border: #3a3a42; --border2: #6b665d;
+  --text: #f3ecdd; --text2: #ddd5c6; --text3: #cbc3b4; --muted: #b8b0a2; --muted2: #aaa294; --muted3: #989083;
+  --accent: #ff4438; --accent-light: #5ccbff; --accent-hover: #ff6257; --on-accent: #14110c;
+  --selected: #212127; --nav-bg: #16161a; --input-bg: #16161a; --scrollbar: #6b665d;
+  --danger: #ff6b61; --danger-bg: #212127; --danger-border: #ff6b61;
+  --success: #8bd17c; --success-bg: #212127; --success-border: #8bd17c;
+  --warn: #ffd23f; --warn-bg: #212127; --star: var(--accent); --avatar: var(--text); --on-avatar: #0b0b0d;
+  --strong: #f3ecdd; --on-strong: #0b0b0d; --mark: #ffd23f; --on-mark: #14110c;
+  --dots: rgba(243, 236, 221, .17); --tone: rgba(243, 236, 221, .2); --drop: #000;
+  --shadow: 6px 6px 0 var(--drop);
+  --page: radial-gradient(circle, var(--dots) 1.2px, transparent 1.7px) 0 0 / 22px 22px var(--bg);
+  --logo-cradle: #ff4438; --logo-cube: #ffd23f; --logo-nozzle: #5ccbff;
+  --logo-text: inherit;
+}
+:where(html[data-layout='ink'][data-color='light']) {
+  --bg: #f4eee1; --bg2: #fffdf6; --bg3: #fffdf6; --bg4: #ece3cf; --pop: #fffdf6;
+  --surface: #fffdf6; --border: #d3c8b0; --border2: #8b8374;
+  --text: #14110c; --text2: #2f2a22; --text3: #443e35; --muted: #5a544b; --muted2: #645e54; --muted3: #706959;
+  --accent: #c81e13; --accent-light: #0a628a; --accent-hover: #a9180e; --on-accent: #fff;
+  --selected: #ece3cf; --nav-bg: #fffdf6; --input-bg: #fffdf6; --scrollbar: #8b8374;
+  --danger: #b3190f; --danger-bg: #ece3cf; --danger-border: #b3190f;
+  --success: #2b6a1f; --success-bg: #ece3cf; --success-border: #2b6a1f;
+  --warn: #735300; --warn-bg: #ece3cf; --on-avatar: #f4eee1;
+  --strong: #14110c; --on-strong: #f4eee1;
+  --dots: rgba(20, 17, 12, .16); --tone: rgba(20, 17, 12, .16); --drop: #14110c;
+  --logo-cradle: #c81e13; --logo-cube: #f0b400; --logo-nozzle: #0a628a;
+}
+:where(html[data-layout='ink'][data-color='tokyo']) {
+  --bg: #1a1b26; --bg2: rgba(31, 35, 53, .72); --bg3: rgba(31, 35, 53, .72); --bg4: rgba(86, 95, 137, .38); --pop: #24283b;
+  --surface: rgba(31, 35, 53, .72); --border: rgba(169, 177, 214, .16); --border2: rgba(169, 177, 214, .36);
+  --text: #dfe5ff; --text2: #c0caf5; --text3: #bac3ea; --muted: #b2badd; --muted2: #a3acd2; --muted3: #969fc6;
+  --accent: #f7768e; --accent-light: #7dcfff; --accent-hover: #f98ca1; --on-accent: #16161e;
+  --selected: rgba(86, 95, 137, .38); --nav-bg: rgba(31, 35, 53, .72); --input-bg: rgba(31, 35, 53, .72); --scrollbar: #565f89;
+  --danger: #ffaaba; --danger-bg: rgba(247, 118, 142, .18); --danger-border: #f7768e;
+  --success: #9ece6a; --success-bg: rgba(158, 206, 106, .16); --success-border: #9ece6a;
+  --warn: #e8bd7c; --warn-bg: rgba(224, 175, 104, .16); --on-avatar: #16161e;
+  --strong: #a9b1d6; --on-strong: #16161e; --glass: blur(22px);
+  --dots: rgba(192, 202, 245, .1); --tone: rgba(192, 202, 245, .16); --drop: rgba(10, 11, 18, .62);
+  --page:
+    radial-gradient(circle, var(--dots) 1.2px, transparent 1.7px) 0 0 / 22px 22px,
+    radial-gradient(900px 700px at 88% 4%, #443579 0, transparent 68%),
+    radial-gradient(1000px 760px at 4% 96%, #1b4a68 0, transparent 66%),
+    radial-gradient(760px 620px at 52% 58%, #33407e 0, transparent 70%),
+    #1a1b26;
+  --logo-cradle: #f7768e; --logo-cube: #e8bd7c; --logo-nozzle: #7dcfff;
+}
+:where(html[data-layout='ink'][data-color='sunny']) {
+  --bg: #22141a; --bg2: rgba(56, 30, 30, .72); --bg3: rgba(56, 30, 30, .72); --bg4: rgba(140, 76, 48, .34); --pop: #38211f;
+  --surface: rgba(56, 30, 30, .72); --border: rgba(255, 205, 165, .17); --border2: rgba(255, 205, 165, .38);
+  --text: #fff0e3; --text2: #fbd9c0; --text3: #f3cfb5; --muted: #efcdb5; --muted2: #efccb3; --muted3: #ecc8ae;
+  --accent: #ff7a45; --accent-light: #ffd166; --accent-hover: #ff9366; --on-accent: #241208;
+  --selected: rgba(140, 76, 48, .34); --nav-bg: rgba(56, 30, 30, .74); --input-bg: rgba(56, 30, 30, .72); --scrollbar: #8a5a45;
+  --danger: #ffc2be; --danger-bg: rgba(255, 100, 100, .18); --danger-border: #ffc2be;
+  --success: #bfe08a; --success-bg: rgba(170, 210, 110, .16); --success-border: #bfe08a;
+  --warn: #ffd27a; --warn-bg: rgba(255, 200, 90, .16); --star: #ffc24d; --avatar: #d3a4f0; --on-avatar: #241208;
+  --strong: #f0c9ab; --on-strong: #241208; --mark: #ffd166; --on-mark: #241208; --glass: blur(22px);
+  --dots: rgba(255, 215, 180, .1); --tone: rgba(255, 215, 180, .16); --drop: rgba(16, 6, 8, .62);
+  --page:
+    radial-gradient(circle, var(--dots) 1.2px, transparent 1.7px) 0 0 / 22px 22px,
+    radial-gradient(900px 700px at 88% 4%, #75330f 0, transparent 68%),
+    radial-gradient(1000px 760px at 4% 96%, #5a1e37 0, transparent 66%),
+    radial-gradient(760px 620px at 52% 58%, #4d271a 0, transparent 70%),
+    #22141a;
+  --logo-cradle: #ff7a45; --logo-cube: #ffd166; --logo-nozzle: #d3a4f0;
+}
+@media (max-width: 760px) { :where(html[data-layout]) { --page-x: 16px; --top-h: 56px; } }

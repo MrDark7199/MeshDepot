@@ -1,92 +1,123 @@
-import { createContext, useContext, createSignal, createEffect, JSX } from 'solid-js'
+import { createContext, createEffect, createSignal, onCleanup, useContext } from 'solid-js'
+import type { JSX } from 'solid-js'
 
-const THEME_KEY = 'meshdepot_theme'
+/**
+ * How the app is built: where things are and what a click does. The stylesheet
+ * reads it from data-layout, and components that behave differently ask
+ * {@link ThemeCtx.layout}.
+ */
+export type Layout = 'refined' | 'workspace' | 'gallery' | 'ink'
+/** How it is coloured. Works with every layout. */
+export type ColorMode = 'light' | 'dark' | 'tokyo' | 'sunny'
+
+export const LAYOUTS: Layout[] = ['refined', 'workspace', 'gallery', 'ink']
+/** 'system' follows the device and resolves to light or dark. */
+export const COLOR_CHOICES = ['system', 'light', 'dark', 'tokyo', 'sunny'] as const
+export type ColorChoice = typeof COLOR_CHOICES[number]
+
+// The colour keeps the key the dark/light setting always had, so nobody's
+// choice is lost by the update.
+const COLOR_KEY = 'meshdepot_theme'
+const LAYOUT_KEY = 'meshdepot_layout'
 const ACCENT_KEY = 'meshdepot_accent'
+const HEX = /^#[0-9a-f]{6}$/i
 
-export const THEMES: Record<string, Record<string, string>> = {
-  dark: {
-    '--bg': '#141414', '--bg2': '#1c1c1c', '--bg3': '#252525', '--bg4': '#2a2a2a',
-    '--surface': 'rgba(255,255,255,0.03)', '--border': 'rgba(255,255,255,0.08)',
-    '--border2': 'rgba(255,255,255,0.12)', '--text': '#eee', '--text2': '#ccc',
-    '--text3': '#aaa', '--muted': '#666', '--muted2': '#555', '--muted3': '#444',
-    '--nav-bg': 'rgba(18,18,18,0.92)', '--danger': '#e63946',
-    '--danger-bg': 'rgba(230,57,70,0.1)', '--danger-border': 'rgba(230,57,70,0.25)',
-    '--success': '#4ade80', '--success-bg': '#1e3a2e', '--success-border': '#2a9d5c',
-    '--input-bg': '#2a2a2a', '--scrollbar': '#333',
-  },
-  light: {
-    '--bg': '#f0f2f5', '--bg2': '#ffffff', '--bg3': '#f8f9fa', '--bg4': '#e9ecef',
-    '--surface': 'rgba(0,0,0,0.02)', '--border': 'rgba(0,0,0,0.1)',
-    '--border2': 'rgba(0,0,0,0.15)', '--text': '#1a1a2e', '--text2': '#2d3748',
-    '--text3': '#4a5568', '--muted': '#718096', '--muted2': '#a0aec0', '--muted3': '#cbd5e0',
-    '--nav-bg': 'rgba(255,255,255,0.92)', '--danger': '#dc2626',
-    '--danger-bg': 'rgba(220,38,38,0.08)', '--danger-border': 'rgba(220,38,38,0.25)',
-    '--success': '#16a34a', '--success-bg': '#f0fdf4', '--success-border': '#bbf7d0',
-    '--input-bg': '#ffffff', '--scrollbar': '#cbd5e0',
-  },
+/** Translucent panels over a coloured page, which the stylesheet reads from data-glass. */
+const isGlass = (color: ColorMode) => color === 'tokyo' || color === 'sunny'
+
+const channels = (hex: string) => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16))
+
+/** Mixes a colour towards white (positive) or black (negative). */
+function shade(hex: string, amount: number) {
+  const target = amount > 0 ? 255 : 0
+  return `rgb(${channels(hex).map(value => Math.round(value + (target - value) * Math.abs(amount))).join(',')})`
 }
 
-const DEFAULT_ACCENT: Record<string, string> = { dark: '#457b9d', light: '#2563eb' }
-
-function hexToRgb(hex: string) {
-  return { r: parseInt(hex.slice(1,3),16), g: parseInt(hex.slice(3,5),16), b: parseInt(hex.slice(5,7),16) }
-}
-function lighten(hex: string, amt = 0.3) {
-  try { const {r,g,b} = hexToRgb(hex); return `rgb(${Math.round(r+(255-r)*amt)},${Math.round(g+(255-g)*amt)},${Math.round(b+(255-b)*amt)})` } catch { return hex }
-}
-function darken(hex: string, amt = 0.15) {
-  try { const {r,g,b} = hexToRgb(hex); return `rgb(${Math.round(r*(1-amt))},${Math.round(g*(1-amt))},${Math.round(b*(1-amt))})` } catch { return hex }
+/** Relative luminance as WCAG defines it: decides between dark and light text. */
+function luminance(hex: string) {
+  const [r, g, b] = channels(hex).map(value => {
+    const part = value / 255
+    return part <= 0.03928 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
 }
 
-function applyAccent(accent: string) {
-  const root = document.documentElement
-  root.style.setProperty('--accent', accent)
-  root.style.setProperty('--accent-light', lighten(accent, 0.35))
-  root.style.setProperty('--accent-hover', darken(accent, 0.12))
-}
-
-function applyThemeVars(name: string) {
-  const vars = THEMES[name]
-  const root = document.documentElement
-  Object.entries(vars).forEach(([k, v]) => root.style.setProperty(k, v))
-  document.documentElement.setAttribute('data-theme', name)
-  const saved = localStorage.getItem(ACCENT_KEY)
-  applyAccent(saved || DEFAULT_ACCENT[name])
+/** Overrides the theme's own accent, or hands it back when nothing is chosen. */
+function applyAccent(accent: string, color: ColorMode) {
+  const style = document.documentElement.style
+  const names = ['--accent', '--accent-light', '--accent-hover', '--on-accent', '--selected']
+  if (!HEX.test(accent)) { names.forEach(name => style.removeProperty(name)); return }
+  // Accent-coloured text has to stay readable: darker on white, lighter on dark.
+  const text = color === 'light' ? shade(accent, -0.2) : shade(accent, 0.45)
+  style.setProperty('--accent', accent)
+  style.setProperty('--accent-light', text)
+  style.setProperty('--accent-hover', shade(accent, luminance(accent) > 0.18 ? 0.14 : -0.14))
+  style.setProperty('--on-accent', luminance(accent) > 0.18 ? '#14110c' : '#fff')
+  style.setProperty('--selected', `color-mix(in srgb, ${accent} 24%, transparent)`)
 }
 
 interface ThemeCtx {
-  theme: () => string
-  setTheme: (t: string) => void
+  /** The colour as chosen, 'system' included. */
+  theme: () => ColorChoice
+  setTheme: (choice: ColorChoice) => void
+  /** The colour in effect. */
+  color: () => ColorMode
+  layout: () => Layout
+  setLayout: (layout: Layout) => void
+  /** '' while the theme's own accent is in use. */
+  accent: () => string
   setAccent: (hex: string) => void
-  resolvedTheme: () => string
+  /** Light or dark, for code that only knows those two (the 3D viewer). */
+  resolvedTheme: () => 'light' | 'dark'
 }
 
 const ThemeContext = createContext<ThemeCtx>({} as ThemeCtx)
 
-export function ThemeProvider(props: { children: JSX.Element }) {
-  const [theme, setThemeState] = createSignal(localStorage.getItem(THEME_KEY) || 'system')
+const stored = <T extends string>(key: string, allowed: readonly T[], fallback: T): T => {
+  const value = localStorage.getItem(key) as T | null
+  return value && allowed.includes(value) ? value : fallback
+}
 
-  const resolve = (t: string) =>
-    t === 'system'
-      ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
-      : t
+/** Whether a theme was ever picked in this browser. Until then it is the default. */
+export const isLayoutChosen = () => LAYOUTS.includes(localStorage.getItem(LAYOUT_KEY) as Layout)
+
+export function ThemeProvider(props: { children: JSX.Element }) {
+  const [theme, setThemeState] = createSignal<ColorChoice>(stored(COLOR_KEY, COLOR_CHOICES, 'system'))
+  const [layout, setLayoutState] = createSignal<Layout>(stored(LAYOUT_KEY, LAYOUTS, 'refined'))
+  const [accent, setAccentState] = createSignal(localStorage.getItem(ACCENT_KEY) || '')
+
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)')
+  const [systemDark, setSystemDark] = createSignal(darkQuery.matches)
+  const onSystemChange = (event: MediaQueryListEvent) => setSystemDark(event.matches)
+  darkQuery.addEventListener('change', onSystemChange)
+  onCleanup(() => darkQuery.removeEventListener('change', onSystemChange))
+
+  const color = (): ColorMode => {
+    const choice = theme()
+    return choice === 'system' ? (systemDark() ? 'dark' : 'light') : choice
+  }
+  const resolvedTheme = () => (color() === 'light' ? 'light' : 'dark')
 
   createEffect(() => {
-    const currentTheme = theme()
-    applyThemeVars(resolve(currentTheme))
-    if (currentTheme === 'system') {
-      const mq = window.matchMedia('(prefers-color-scheme: dark)')
-      const handler = (e: MediaQueryListEvent) => applyThemeVars(e.matches ? 'dark' : 'light')
-      mq.addEventListener('change', handler)
-      return () => mq.removeEventListener('change', handler)
-    }
+    const root = document.documentElement
+    root.dataset.color = color()
+    root.dataset.layout = layout()
+    root.toggleAttribute('data-glass', isGlass(color()))
+    // Kept for stylesheets written against the two original themes.
+    root.dataset.theme = resolvedTheme()
+    applyAccent(accent(), color())
   })
 
-  const setTheme = (t: string) => { localStorage.setItem(THEME_KEY, t); setThemeState(t) }
-  const setAccent = (hex: string) => { localStorage.setItem(ACCENT_KEY, hex); applyAccent(hex) }
+  const setTheme = (choice: ColorChoice) => { localStorage.setItem(COLOR_KEY, choice); setThemeState(choice) }
+  const setLayout = (next: Layout) => { localStorage.setItem(LAYOUT_KEY, next); setLayoutState(next) }
+  const setAccent = (hex: string) => {
+    if (HEX.test(hex)) localStorage.setItem(ACCENT_KEY, hex)
+    else localStorage.removeItem(ACCENT_KEY)
+    setAccentState(HEX.test(hex) ? hex : '')
+  }
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, setAccent, resolvedTheme: () => resolve(theme()) }}>
+    <ThemeContext.Provider value={{ theme, setTheme, color, layout, setLayout, accent, setAccent, resolvedTheme }}>
       {props.children}
     </ThemeContext.Provider>
   )

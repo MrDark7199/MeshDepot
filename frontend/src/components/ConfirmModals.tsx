@@ -1,34 +1,70 @@
-import { ToggleSwitch } from './ToggleSwitch'
+import { Show, onCleanup, onMount } from 'solid-js'
+import type { JSX } from 'solid-js'
+import { Icon } from './Icon'
 import { useI18n } from '../i18n/index'
-import { Show } from 'solid-js'
 import { cancelDiscard, confirmDiscard, pendingActionSignal, pendingMessageSignal } from '../utils/unsavedChanges'
+import '../queue/messages.css'
+
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex="0"]'
+
+/**
+ * The dialog every question and small form sits in. Escape and a click beside it
+ * close it, focus moves in, stays in, and returns to where it came from.
+ *
+ * The element marked `data-first` gets the focus; without one the dialog itself
+ * does, so that Enter does not trigger whatever button happens to come first.
+ */
+export function Dialog(props: { title: string; onClose: () => void; children: JSX.Element; class?: string; overlayClass?: string }) {
+  const { translate } = useI18n()
+  let dialog!: HTMLDivElement
+  const cameFrom = document.activeElement as HTMLElement | null
+  // A text selection dragged out of the dialog ends in a click on the overlay.
+  // Only a press that also started there means "close".
+  let pressedBeside = false
+
+  onMount(() => (dialog.querySelector<HTMLElement>('[data-first]') ?? dialog).focus())
+  onCleanup(() => { if (cameFrom?.isConnected) cameFrom.focus() })
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    event.stopPropagation()
+    if (event.key === 'Escape' && !event.defaultPrevented) { props.onClose(); return }
+    if (event.key !== 'Tab') return
+    const stops = [...dialog.querySelectorAll<HTMLElement>(FOCUSABLE)].filter(element => element.getClientRects().length > 0)
+    if (stops.length === 0) { event.preventDefault(); return }
+    const edge = event.shiftKey ? stops[0] : stops[stops.length - 1]
+    const outside = document.activeElement === dialog && event.shiftKey
+    if (document.activeElement !== edge && !outside) return
+    event.preventDefault()
+    ;(event.shiftKey ? stops[stops.length - 1] : stops[0]).focus()
+  }
+
+  return (
+    <div class={`md-overlay ${props.overlayClass ?? ''}`} onKeyDown={onKeyDown}
+      onPointerDown={event => { pressedBeside = event.target === event.currentTarget }}
+      onClick={event => { if (pressedBeside && event.target === event.currentTarget) props.onClose() }}>
+      <div ref={dialog} class={`md-dialog md-msg-dialog ${props.class ?? ''}`} role="dialog" aria-modal="true" aria-label={props.title} tabindex="-1">
+        <header class="md-msg-head">
+          <h2 class="md-h2">{props.title}</h2>
+          <button type="button" class="md-btn quiet icon" aria-label={translate('btn_close')} onClick={() => props.onClose()}><Icon name="close" /></button>
+        </header>
+        {props.children}
+      </div>
+    </div>
+  )
+}
 
 export function ConfirmDiscardModal() {
   const { translate } = useI18n()
   return (
     <Show when={!!pendingActionSignal()}>
-      <div style={{ position:'fixed', inset:'0', background:'rgba(0,0,0,0.55)', display:'flex', 'align-items':'center', 'justify-content':'center', 'z-index':'9999' }}
-        onClick={cancelDiscard}>
-        <div onClick={(e: MouseEvent) => e.stopPropagation()}
-          style={{ background:'var(--bg2)', 'border-radius':'20px', padding:'28px', width:'380px', 'max-width':'calc(100vw - 32px)', border:'1px solid var(--border)', 'box-shadow':'0 20px 60px rgba(0,0,0,0.45)' }}>
-          <div style={{ 'font-family':"'DM Sans',sans-serif", 'font-weight':'700', 'font-size':'18px', color:'var(--text)', 'margin-bottom':'12px' }}>
-            {translate('confirm_discard_title')}
-          </div>
-          <p style={{ 'font-family':"'DM Sans',sans-serif", 'font-size':'14px', color:'var(--text2)', margin:'0 0 24px', 'line-height':'1.55' }}>
-            {pendingMessageSignal()}
-          </p>
-          <div style={{ display:'flex', gap:'10px', 'justify-content':'flex-end' }}>
-            <button onClick={cancelDiscard}
-              style={{ padding:'9px 20px', 'border-radius':'10px', border:'1px solid var(--border)', background:'var(--surface)', color:'var(--text2)', 'font-family':"'DM Sans',sans-serif", 'font-size':'14px', cursor:'pointer' }}>
-              {translate('btn_cancel')}
-            </button>
-            <button onClick={confirmDiscard}
-              style={{ padding:'9px 20px', 'border-radius':'10px', border:'1px solid var(--danger-border)', background:'var(--danger-bg)', color:'var(--danger)', 'font-family':"'DM Sans',sans-serif", 'font-size':'14px', 'font-weight':'600', cursor:'pointer' }}>
-              {translate('btn_discard')}
-            </button>
-          </div>
+      {/* Above every other dialog: it is asked on the way out of one. */}
+      <Dialog title={translate('confirm_discard_title')} onClose={cancelDiscard} overlayClass="md-msg-top">
+        <p class="md-msg-text">{pendingMessageSignal()}</p>
+        <div class="md-dialog-actions">
+          <button type="button" class="md-btn" data-first onClick={cancelDiscard}>{translate('btn_cancel')}</button>
+          <button type="button" class="md-btn md-msg-danger" onClick={confirmDiscard}>{translate('btn_discard')}</button>
         </div>
-      </div>
+      </Dialog>
     </Show>
   )
 }
@@ -38,52 +74,25 @@ export function ConfirmDiscardModal() {
  * the card-delete action used to call - the app now has exactly one look for
  * "are you sure?", and the text goes through i18n like everything else.
  */
-
 export function ConfirmModal(props: { title: string; body: string; hint?: string; confirmLabel: string; danger?: boolean;
   /** Optional opt-out shown above the buttons, e.g. "also keep this out of the sync". */
   checkboxLabel?: string; checkboxChecked?: boolean; onCheckboxChange?: (value: boolean) => void;
   onClose: () => void; onConfirm: () => void }) {
   const { translate } = useI18n()
-  const cancelLabel = () => translate('btn_cancel')
   return (
-    <div style={{ position:'fixed', inset:'0', background:'rgba(0,0,0,0.55)', display:'flex', 'align-items':'center', 'justify-content':'center', 'z-index':'500' }}
-      onClick={props.onClose}>
-      <div onClick={e => e.stopPropagation()}
-        style={{ background:'var(--bg2)', 'border-radius':'20px', padding:'30px', width:'420px', 'max-width':'calc(100vw - 32px)', border:'1px solid var(--border)', 'box-shadow':'0 20px 60px rgba(0,0,0,0.45)' }}>
-        <div style={{ 'font-family':"'DM Sans',sans-serif", 'font-weight':'700', 'font-size':'18px', color:'var(--text)', 'margin-bottom':'14px' }}>
-          {props.title}
-        </div>
-        <p style={{ 'font-family':"'DM Sans',sans-serif", 'font-size':'14px', color:'var(--text2)', margin:'0 0 10px 0', 'line-height':'1.55' }}>
-          {props.body}
-        </p>
-        <Show when={props.hint}>
-          <p style={{ 'font-family':"'DM Sans',sans-serif", 'font-size':'13px', color:'var(--muted)', margin:'0 0 16px 0', 'line-height':'1.5' }}>
-            {props.hint}
-          </p>
-        </Show>
-        <Show when={props.checkboxLabel}>
-          <div style={{ display:'flex', 'align-items':'center', gap:'11px',
-            'font-family':"'DM Sans',sans-serif", 'font-size':'13px', color:'var(--text2)', 'line-height':'1.5' }}>
-            <ToggleSwitch checked={props.checkboxChecked ?? false}
-              onChange={value => props.onCheckboxChange?.(value)} />
-            <span style={{ cursor:'pointer' }}
-              onClick={() => props.onCheckboxChange?.(!(props.checkboxChecked ?? false))}>
-              {props.checkboxLabel}
-            </span>
-          </div>
-        </Show>
-        <div style={{ height:'10px' }} />
-        <div style={{ display:'flex', gap:'10px', 'justify-content':'flex-end' }}>
-          <button onClick={props.onClose}
-            style={{ padding:'9px 20px', 'border-radius':'10px', border:'1px solid var(--border)', background:'var(--surface)', color:'var(--text2)', 'font-family':"'DM Sans',sans-serif", 'font-size':'14px', cursor:'pointer' }}>
-            {cancelLabel()}
-          </button>
-          <button onClick={props.onConfirm}
-            style={{ padding:'9px 20px', 'border-radius':'10px', border:'none', background: props.danger ? 'var(--danger)' : 'var(--accent)', color:'#fff', 'font-family':"'DM Sans',sans-serif", 'font-size':'14px', 'font-weight':'600', cursor:'pointer' }}>
-            {props.confirmLabel}
-          </button>
-        </div>
+    <Dialog title={props.title} onClose={props.onClose}>
+      <p class="md-msg-text">{props.body}</p>
+      <Show when={props.hint}><p class="md-hint md-msg-hint">{props.hint}</p></Show>
+      <Show when={props.checkboxLabel}>
+        <label class="md-check md-msg-check">
+          <input type="checkbox" checked={props.checkboxChecked ?? false} onChange={event => props.onCheckboxChange?.(event.currentTarget.checked)} />
+          <span>{props.checkboxLabel}</span>
+        </label>
+      </Show>
+      <div class="md-dialog-actions">
+        <button type="button" class="md-btn" data-first onClick={() => props.onClose()}>{translate('btn_cancel')}</button>
+        <button type="button" class={`md-btn ${props.danger ? 'md-msg-danger' : 'primary'}`} onClick={() => props.onConfirm()}>{props.confirmLabel}</button>
       </div>
-    </div>
+    </Dialog>
   )
 }

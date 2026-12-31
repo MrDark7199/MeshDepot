@@ -19,6 +19,9 @@ import { parseGcode } from '../utils/gcodeParse'
 import type { DeviationResponse } from '../workers/deviation'
 import { splitPanel, type SplitPanelDeps } from '../app/viewerSplitPanel'
 import { settingsPanel, type SettingsPanelDeps } from '../app/viewerSettingsPanel'
+import { Icon } from './Icon'
+import { isNarrow } from '../hooks/useNarrow'
+import '../design/viewer.css'
 import { viewerHeader, type ViewerHeaderDeps } from '../app/viewerHeader'
 import { viewerOverlays, type ViewerOverlaysDeps } from '../app/viewerOverlays'
 import { photoReview, type PhotoReviewDeps } from '../app/viewerPhotoReview'
@@ -47,6 +50,17 @@ export interface StlViewerModalProps {
   /** What the two sides are called - version numbers, as a rule. */
   compareLabel?: string
   baseLabel?: string
+  /** The design's name, for the title bar; designName is the file on screen. */
+  title?: string
+  /** Files that can be opened from the title bar. */
+  files?: { name: string; active: boolean; open: () => void }[]
+  /** An action of the page, shown in the title bar. */
+  headerAction?: () => JSX.Element
+  /** Part of a page instead of covering it: no title bar, and only the tools
+   *  that make sense in a small frame. */
+  embedded?: boolean
+  /** Given, the toolbar offers the full-screen view. */
+  onExpand?: () => void
 }
 
 /**
@@ -146,8 +160,7 @@ export function StlViewerModal(props: StlViewerModalProps) {
   }
   const [errorMessage, setErrorMessage] = createSignal('')
   const [formatLabel, setFormatLabel] = createSignal('')
-  const [colorsOpen, setColorsOpen] = createSignal(false)
-  const [settingsOpen, setSettingsOpen] = createSignal(false)
+  const [settingsOpen, setSettingsOpen] = createSignal(!props.embedded && !isNarrow())
   const [gridOn, setGridOn] = createSignal(localStorage.getItem(VIEWER_GRID_KEY) === '1')
   const [bedOn, setBedOn] = createSignal(localStorage.getItem(VIEWER_BED_KEY) === '1')
   const [bedW, setBedW] = createSignal(clampBedDim(parseFloat(localStorage.getItem(VIEWER_BED_W_KEY) || '') || DEFAULT_BED_W))
@@ -194,7 +207,6 @@ export function StlViewerModal(props: StlViewerModalProps) {
   const [splitAddError, setSplitAddError] = createSignal('')
   const [splitPos, setSplitPos] = createSignal<{ x: number; y: number } | null>(null)
 
-  const [toolsOpen, setToolsOpen] = createSignal(false)
   const [measureActive, setMeasureActive] = createSignal(false)
   const [measureCount, setMeasureCount] = createSignal(0)
   const [measureDist, setMeasureDist] = createSignal<number | null>(null)
@@ -255,8 +267,12 @@ export function StlViewerModal(props: StlViewerModalProps) {
   const hoverLeaveHandler = () => measureHover?.setEnabled(false)
   const keydownHandler = (e: KeyboardEvent) => {
     if (e.key !== 'Escape') return
+    // In a field of the panel it means the field, not the viewer around it.
+    if (e.target instanceof HTMLElement && e.target.matches('input, select, textarea')) { e.target.blur(); return }
     if (measureActive()) { setMeasure(false); e.stopPropagation() }
     else if (photoMode() !== 'off') { exitPhoto(); e.stopPropagation() }
+    // A result of the split tool is work: that panel is closed by its own button.
+    else if (!props.embedded && splitPhase() === 'idle') props.onClose()
   }
 
   const worldBoundsOf = (meshes: AbstractMesh[]) => {
@@ -556,17 +572,6 @@ export function StlViewerModal(props: StlViewerModalProps) {
     setBedColor(hex)
     localStorage.setItem(VIEWER_BED_COLOR_KEY, hex)
     if (bedOn()) buildBed()
-  }
-
-  const segBtnStyle = (active: boolean): JSX.CSSProperties => ({
-    flex: '1', background: active ? 'rgba(74,144,217,0.25)' : 'rgba(255,255,255,0.05)',
-    border: `1px solid ${active ? 'rgba(74,144,217,0.6)' : 'rgba(255,255,255,0.12)'}`,
-    'border-radius': '7px', padding: '6px 8px', color: '#fff', 'font-size': '11px',
-    cursor: 'pointer', 'font-family': "'DM Sans',sans-serif",
-  })
-  const colorInputStyle: JSX.CSSProperties = {
-    width: '26px', height: '26px', 'min-width': '26px', padding: '0',
-    border: '1px solid rgba(255,255,255,0.2)', 'border-radius': '6px', background: 'none', cursor: 'pointer',
   }
 
   const refreshHelpers = () => {
@@ -923,7 +928,6 @@ export function StlViewerModal(props: StlViewerModalProps) {
   // The file as it is stored, straight from the viewer - otherwise the way to it
   // is back out to the design and down into the file list.
   const downloadFile = () => {
-    setToolsOpen(false)
     const anchor = document.createElement('a')
     anchor.href = props.url
     anchor.download = props.filename || 'model'
@@ -931,7 +935,6 @@ export function StlViewerModal(props: StlViewerModalProps) {
   }
 
   const openSplitIntro = () => {
-    setToolsOpen(false)
     // The plate on screen is the one being looked at, so it is the one offered.
     // With a single plate the chooser stays hidden and "all" means the same thing.
     setSplitPlate(builtPlates.length > 1 ? activePlate() : 'all')
@@ -1181,13 +1184,8 @@ export function StlViewerModal(props: StlViewerModalProps) {
     window.addEventListener('pointerup', stop)
   }
 
-  // Switching files with the menu open would leave tools pointing at geometry that
-  // is being replaced.
-  createEffect(() => { if (isLoading()) setToolsOpen(false) })
-
   const startPhoto = () => {
     setMeasure(false)
-    setToolsOpen(false); setColorsOpen(false); setSettingsOpen(false)
     setPhotoRegion(null); setPhotoUrl(null); setPhotoSaved(false); setPhotoSaving(false); setPhotoError(false)
     camera?.detachControl()
     setPhotoMode('aim')
@@ -1332,13 +1330,18 @@ export function StlViewerModal(props: StlViewerModalProps) {
     resetView()       // frame it (incl. bed) from the default 45° angle
   }
 
+  const canvasSize = new ResizeObserver(() => engine?.resize())
   onMount(() => {
-    document.body.style.overflow = 'hidden'
+    if (!props.embedded) document.body.style.overflow = 'hidden'
     initViewer()
+    // The canvas also changes size without the window doing so: the panel beside
+    // it opens and closes, and an embedded viewer follows its page.
+    if (canvasRef) canvasSize.observe(canvasRef)
   })
 
   onCleanup(() => {
-    document.body.style.overflow = ''
+    if (!props.embedded) document.body.style.overflow = ''
+    canvasSize.disconnect()
     window.removeEventListener('resize', resizeHandler)
     window.removeEventListener('keydown', keydownHandler)
     canvasRef?.removeEventListener('pointerleave', hoverLeaveHandler)
@@ -2156,8 +2159,6 @@ export function StlViewerModal(props: StlViewerModalProps) {
     return top < 0 ? gcodeData.maxH : gcodeData.minH + top * gcodeData.layerH
   }
 
-  /** The whole print's height - what that readout will be at its widest. */
-  const gcodeMaxHeight = () => gcodeData?.maxH ?? 0
 
   /**
    * The paths sorted into one bucket per layer, cut where they cross from one to
@@ -2375,29 +2376,28 @@ export function StlViewerModal(props: StlViewerModalProps) {
     runSplit, closeSplit, downloadSplit, addSplitToDesign, startSplitDrag,
   }
 
-  const settingsPanelDeps: SettingsPanelDeps = {
-    translate, settingsOpen, isGcode, bgColor, applyBgColor, gridOn, setGrid, bedOn, setBed, bedW, bedL,
-    applyBedSize, bedColor, applyBedColor, gcodeMode, applyGcodeMode, gcodeLineColor, applyGcodeLineColor,
-    gcodeColor, applyGcodeColor, segBtnStyle, colorInputStyle,
-  }
+  /** The photo and the split tool have the picture to themselves while they run. */
+  const panelShown = () => settingsOpen() && photoMode() === 'off' && splitPhase() === 'idle'
 
+  const settingsPanelDeps: SettingsPanelDeps = {
+    translate, settingsOpen: panelShown, closeSettings: () => setSettingsOpen(false),
+    platesUI, activePlate, selectPlate, colorGroups, setGroupColor, resetColors, isComparing, isGcode,
+    gcodeLayerCount, gcodeTopLayer, setGcodeTopLayer: applyGcodeTopLayer, gcodeTopHeight,
+    bgColor, applyBgColor, gridOn, setGrid, bedOn, setBed, bedW, bedL,
+    applyBedSize, bedColor, applyBedColor, gcodeMode, applyGcodeMode, gcodeLineColor, applyGcodeLineColor,
+    gcodeColor, applyGcodeColor,
+  }
 
   const setMeasureLabelEl = (element: HTMLDivElement) => { measureLabelEl = element }
 
-  const viewerHeaderDeps: ViewerHeaderDeps = {
-    props, translate, isLoading, formatLabel, colorGroups, colorsOpen, setColorsOpen,
-    settingsOpen, setSettingsOpen, toolsOpen, setToolsOpen, isComparing, measureActive, resetView, downloadFile,
-  }
+  const viewerHeaderDeps: ViewerHeaderDeps = { props, translate, formatLabel }
 
   const viewerOverlaysDeps: ViewerOverlaysDeps = {
-    translate, platesUI, activePlate, selectPlate, colorGroups, colorsOpen, setGroupColor, resetColors,
-    toolsOpen, isGcode,
+    props, translate, isLoading, failed: () => !!errorMessage() && !isComparing(), settingsOpen, setSettingsOpen, resetView, downloadFile, isGcode,
     isComparing, compareReady, baseLabel: () => props.baseLabel ?? '', compareLabel: () => props.compareLabel ?? '',
     showBase, setShowBase: applyShowBase, showCompare, setShowCompare: applyShowCompare,
     wipeAt, setWipeAt: applyWipe,
     deviationState, deviationProgress, deviationMax, toggleDeviation,
-    gcodeLayerCount, gcodeTopLayer, setGcodeTopLayer: applyGcodeTopLayer,
-    gcodeTopHeight, gcodeMaxHeight,
     invertedCount: () => invertedMeshes().length, flipMeshAll: flipAllInverted,
     flippedCount, canSaveFixed: () => !!props.onSaveFiles, addFixedToDesign, flipSaving, flipSaved,
     measureActive, setMeasure, clearMeasure, measureCount, measureDist,
@@ -2412,60 +2412,48 @@ export function StlViewerModal(props: StlViewerModalProps) {
 
 
   return (
-    <div style={{ position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.92)', 'z-index': '1000', display: 'flex', 'flex-direction': 'column' }}>
-      {viewerHeader(viewerHeaderDeps)}
-      {/* Canvas */}
-      <div style={{ flex: '1', position: 'relative', overflow: 'hidden' }}>
-        <canvas ref={canvasRef} style={{ display: 'block', width: '100%', height: '100%' }} />
+    <div class="md-viewer" classList={{ embedded: props.embedded, 'panel-open': panelShown() }}
+      role={props.embedded ? undefined : 'dialog'} aria-modal={props.embedded ? undefined : true} aria-label={props.title || props.designName}>
+      <Show when={!props.embedded}>{viewerHeader(viewerHeaderDeps)}</Show>
+      <div class="md-viewer-body">
+        <div class="md-viewer-stage">
+          <canvas ref={canvasRef} />
+          {viewerOverlays(viewerOverlaysDeps)}
+          {splitPanel(splitPanelDeps)}
+          {photoReview(photoReviewDeps)}
 
-        {viewerOverlays(viewerOverlaysDeps)}
-        {splitPanel(splitPanelDeps)}
-
-        {photoReview(photoReviewDeps)}
-        {settingsPanel(settingsPanelDeps)}
-
-        <Show when={isLoading()}>
-          {/* Opaque loading screen in the app theme colour (dark/light) so the text stays
-              readable regardless of the viewer background; when the model is ready this overlay
-              is removed and the actual viewer background is revealed. Self-contained @keyframes
-              so the spinner rotates independently of the parent's styles. */}
-          <div style={{ position: 'absolute', inset: '0', display: 'flex', 'flex-direction': 'column', 'align-items': 'center', 'justify-content': 'center', gap: '16px', background: 'var(--bg2)' }}>
-            <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-            <div style={{ width: '48px', height: '48px', border: '3px solid var(--border)', 'border-top': '3px solid var(--accent)', 'border-radius': '50%', animation: 'spin 0.8s linear infinite' }} />
-            <span style={{ 'font-family': "'DM Sans',sans-serif", color: 'var(--muted)', 'font-size': '14px' }}>
-              {loadPhase() === 'build' ? translate('viewer_loading_building')
-                : loadPhase() === 'parse' ? translate('viewer_loading_parsing')
-                : translate('label_loading_model')}
-            </span>
-            {/* A bar only while the download has a known size. The parse that follows is one
-                synchronous stretch with nothing to report, so claiming progress there would
-                just be a bar that sits still. */}
-            <Show when={loadProgress() !== null}>
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', width: '220px' }}>
-                {/* No CSS transition here on purpose. An animated width needs painted
-                    frames to advance, and the parse that follows the download blocks the
-                    main thread - the bar would freeze part-way while the percentage next
-                    to it already showed the final value. Both read the same signal, so
-                    applying the width in the same paint keeps them honest. */}
-                <div style={{ flex: '1', height: '5px', background: 'var(--border)', 'border-radius': '3px', overflow: 'hidden' }}>
-                  <div style={{ height: '100%', width: `${Math.round((loadProgress() ?? 0) * 100)}%`, background: 'var(--accent)' }} />
+          <Show when={isLoading()}>
+            {/* Opaque and in the app's own colours, so the text stays readable
+                whatever the viewer background is set to. */}
+            <div class="md-viewer-wait" role="status">
+              <div class="md-spinner" />
+              <span>
+                {loadPhase() === 'build' ? translate('viewer_loading_building')
+                  : loadPhase() === 'parse' ? translate('viewer_loading_parsing')
+                  : translate('label_loading_model')}
+              </span>
+              {/* A bar only while the load can be measured. No transition on it: an
+                  animated width needs painted frames to advance, and building the
+                  model blocks the main thread - the bar would freeze part-way while
+                  the percentage next to it already showed the final value. */}
+              <Show when={loadProgress() !== null}>
+                <div class="md-viewer-line">
+                  <div class="md-bar still"><i style={{ width: `${Math.round((loadProgress() ?? 0) * 100)}%` }} /></div>
+                  <span>{Math.round((loadProgress() ?? 0) * 100)} %</span>
                 </div>
-                <span style={{ 'font-family': "'DM Mono',monospace", 'font-size': '12px', color: 'var(--muted)', 'min-width': '38px', 'text-align': 'right' }}>
-                  {Math.round((loadProgress() ?? 0) * 100)}%
-                </span>
-              </div>
-            </Show>
-          </div>
-        </Show>
-
-        <Show when={errorMessage()}>
-          <div style={{ position: 'absolute', inset: '0', display: 'flex', 'align-items': 'center', 'justify-content': 'center' }}>
-            <div style={{ background: 'var(--danger-bg)', border: '1px solid var(--danger-border)', 'border-radius': '12px', padding: '20px 28px', color: 'var(--danger)', 'font-family': "'DM Sans',sans-serif", 'font-size': '14px', 'max-width': '400px', 'text-align': 'center' }}>
-              <div style={{ 'font-size': '32px', 'margin-bottom': '12px' }}>⚠️</div>
-              {errorMessage()}
+              </Show>
             </div>
-          </div>
-        </Show>
+          </Show>
+
+          <Show when={errorMessage()}>
+            <div class="md-viewer-wait error" role="alert">
+              <Icon name="alert" size={28} />
+              <span>{errorMessage()}</span>
+              <Show when={!props.embedded}><button class="md-btn" onClick={() => props.onClose()}>{translate('btn_back')}</button></Show>
+            </div>
+          </Show>
+        </div>
+        {settingsPanel(settingsPanelDeps)}
       </div>
     </div>
   )

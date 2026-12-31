@@ -1,10 +1,18 @@
-import { createSignal, JSX } from 'solid-js'
-import { useAuth } from '../services/AuthContext'
+import { Index, Show, createSignal, onMount } from 'solid-js'
+import { Icon } from '../components/Icon'
+import { Logo, LogoMark } from '../components/Logo'
+import { isNarrow } from '../hooks/useNarrow'
 import { useI18n } from '../i18n/index'
+import { useAuth } from '../services/AuthContext'
+import { useTheme } from '../ThemeContext'
+import '../public/public.css'
+
+const CODE_LENGTH = 6
 
 export default function LoginPage() {
   const { login, totpVerify } = useAuth()
   const { translate }         = useI18n()
+  const { layout }            = useTheme()
   const [identifier, setIdentifier] = createSignal('')
   const [password, setPassword]     = createSignal('')
   const [showPw, setShowPw]         = createSignal(false)
@@ -12,124 +20,108 @@ export default function LoginPage() {
   const [error, setError]           = createSignal('')
   const [loading, setLoading]       = createSignal(false)
 
-  // TOTP step
-  const [totpRequired, setTotpRequired]     = createSignal(false)
-  const [pendingToken, setPendingToken]     = createSignal('')
-  const [totpCode, setTotpCode]             = createSignal('')
+  // The second step, only for accounts with two-factor sign-in. The token the
+  // server hands out for it stands for the password that was just accepted.
+  const [pendingToken, setPendingToken] = createSignal('')
+  const [code, setCode]                 = createSignal('')
+  const codeStep = () => !!pendingToken()
 
-  const handleSubmit = async () => {
-    if (!identifier() || !password()) { setError(translate('error.credentials_required') || 'Please fill in all fields'); return }
+  let nameField: HTMLInputElement | undefined
+  let codeField: HTMLInputElement | undefined
+
+  /** The server answers with a key; anything else is shown as it came. */
+  const showFailure = (failure: unknown) => {
+    const message = failure instanceof Error ? failure.message : ''
+    const translated = message && translate(message)
+    setError(translated || translate('signin_failed'))
+  }
+
+  const submitPassword = async () => {
+    if (loading()) return
+    if (!identifier() || !password()) { setError(translate('error.credentials_required')); return }
     setError(''); setLoading(true)
     try {
-      const res = await login(identifier(), password(), remember())
-      if (res.totp_required && res.pending_token) {
-        setPendingToken(res.pending_token)
-        setTotpRequired(true)
+      const response = await login(identifier(), password(), remember())
+      if (response.totp_required && response.pending_token) {
+        setPendingToken(response.pending_token)
+        codeField?.focus()
       }
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : 'Login failed'
-      setError(translate(message) !== message ? translate(message) : message)
-    } finally { setLoading(false) }
+    } catch (failure: unknown) { showFailure(failure) }
+    finally { setLoading(false) }
   }
 
-  const handleTotpSubmit = async () => {
-    if (!totpCode()) return
+  const submitCode = async () => {
+    if (loading() || code().length !== CODE_LENGTH) return
     setError(''); setLoading(true)
-    try {
-      await totpVerify(pendingToken(), totpCode(), remember())
-    } catch (e: unknown) {
-      const message = e instanceof Error ? e.message : 'Invalid code'
-      setError(translate(message) !== message ? translate(message) : message)
-    } finally { setLoading(false) }
+    try { await totpVerify(pendingToken(), code(), remember()) }
+    catch (failure: unknown) { showFailure(failure); setCode(''); codeField?.focus() }
+    finally { setLoading(false) }
   }
 
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key === 'Enter') totpRequired() ? handleTotpSubmit() : handleSubmit()
-  }
+  const back = () => { setPendingToken(''); setCode(''); setError(''); nameField?.focus() }
 
-  const inputStyle: JSX.CSSProperties = { width: '100%', background: 'var(--input-bg)', border: '1px solid var(--border2)', 'border-radius': '10px', padding: '11px 14px', color: 'var(--text)', 'font-family': "'DM Sans', sans-serif", 'font-size': '14px', outline: 'none', 'box-sizing': 'border-box' }
-  const labelStyle: JSX.CSSProperties = { display: 'block', 'font-size': '11px', 'font-family': "'DM Mono', monospace", color: 'var(--muted)', 'margin-bottom': '6px', 'text-transform': 'uppercase', 'letter-spacing': '0.05em' }
+  // Not on a phone, where the keyboard would cover half of the page unasked.
+  onMount(() => { if (!isNarrow()) nameField?.focus() })
 
   return (
-    <div style={{ 'min-height': '100vh', background: 'var(--bg)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'font-family': "'DM Sans', sans-serif" }}>
-      <style>{`
-        @keyframes spin { to { transform: rotate(360deg); } }
-        input:-webkit-autofill { -webkit-box-shadow: 0 0 0 30px var(--input-bg) inset !important; -webkit-text-fill-color: var(--text) !important; }
-        .login-btn:hover:not(:disabled) { filter: brightness(1.1); }
-        .remember-cb { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; border: 1px solid var(--border2); border-radius: 4px; background: var(--input-bg); cursor: pointer; flex-shrink: 0; position: relative; transition: background 0.15s, border 0.15s; }
-        .remember-cb:checked { background: var(--accent); border-color: var(--accent); }
-        .remember-cb:checked::after { content: ''; position: absolute; left: 4px; top: 1px; width: 5px; height: 9px; border: 2px solid #fff; border-top: none; border-left: none; transform: rotate(45deg); }
-      `}</style>
-
-      <div style={{ width: '400px', padding: '44px 38px', background: 'var(--bg2)', 'border-radius': '22px', 'box-shadow': '0 20px 60px rgba(0,0,0,0.35)', border: '1px solid var(--border)' }}>
-        <div style={{ 'text-align': 'center', 'margin-bottom': '34px' }}>
-          <div style={{ 'font-weight': '700', 'font-size': '30px', color: 'var(--text)', 'letter-spacing': '-0.02em' }}>
-            Mesh<span style={{ color: 'var(--accent)' }}>Depot</span>
-          </div>
-          <div style={{ 'margin-top': '6px', 'font-size': '13px', color: 'var(--muted)', 'font-family': "'DM Mono', monospace" }}>
-            {totpRequired() ? translate('login.totp_title') || 'Two-factor authentication' : '3D print design manager'}
-          </div>
-        </div>
-
-        {error() && (
-          <div style={{ background: 'var(--danger-bg)', border: '1px solid var(--danger-border)', 'border-radius': '9px', padding: '10px 14px', 'margin-bottom': '18px', color: 'var(--danger)', 'font-size': '13px' }}>
-            {error()}
-          </div>
-        )}
-
-        {!totpRequired() ? (
-          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '15px' }}>
-            <div>
-              <label style={labelStyle}>E-Mail or Username</label>
-              <input type="text" value={identifier()} onInput={e => setIdentifier(e.currentTarget.value)} onKeyDown={onKeyDown} autocomplete="username" style={inputStyle} />
-            </div>
-            <div>
-              <label style={labelStyle}>Password</label>
-              <div style={{ position: 'relative' }}>
-                <input type={showPw() ? 'text' : 'password'} value={password()} onInput={e => setPassword(e.currentTarget.value)} onKeyDown={onKeyDown} autocomplete="current-password" style={{ ...inputStyle, padding: '11px 40px 11px 14px' }} />
-                <button type="button" onClick={() => setShowPw(v => !v)} style={{ position: 'absolute', right: '12px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: 'var(--muted)', display: 'flex', 'align-items': 'center', padding: '0' }}>
-                  {showPw()
-                    ? <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                    : <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
-                  }
-                </button>
+    <div class="md-login">
+      <main class="md-login-card">
+        <div class="md-login-brand"><Logo size={layout() === 'ink' ? 52 : 30} /></div>
+        <div class="md-login-body">
+          <h1 class="md-h1">{translate(codeStep() ? 'signin_code_title' : 'signin_title')}</h1>
+          <Show when={codeStep()}><p class="md-login-hint" id="md-code-hint">{translate('signin_code_hint')}</p></Show>
+          <Show when={error()}>
+            <p class="md-login-error" role="alert"><Icon name="alert" /><span>{error()}</span></p>
+          </Show>
+          <Show when={codeStep()} fallback={
+            <form onSubmit={event => { event.preventDefault(); submitPassword() }}>
+              <div>
+                <label class="md-label" for="md-login-name">{translate('signin_name')}</label>
+                <input ref={nameField} id="md-login-name" class="md-input" type="text" value={identifier()} autocomplete="username"
+                  autocapitalize="off" spellcheck={false} onInput={event => setIdentifier(event.currentTarget.value)} />
               </div>
-            </div>
-            <label style={{ display: 'flex', 'align-items': 'center', gap: '9px', cursor: 'pointer', 'font-size': '13px', color: 'var(--muted)' }}>
-              <input type="checkbox" checked={remember()} onChange={e => setRemember(e.currentTarget.checked)} class="remember-cb" />
-              Remember me
-            </label>
-            <button onClick={handleSubmit} disabled={loading()} class="login-btn" style={{ 'margin-top': '4px', padding: '13px', background: loading() ? 'var(--bg4)' : 'var(--accent)', border: 'none', 'border-radius': '11px', color: '#fff', 'font-size': '15px', 'font-weight': '700', cursor: loading() ? 'not-allowed' : 'pointer', display: 'flex', 'align-items': 'center', 'justify-content': 'center', gap: '9px' }}>
-              {loading() ? <><div style={{ width: '17px', height: '17px', border: '2px solid rgba(255,255,255,0.3)', 'border-top': '2px solid #fff', 'border-radius': '50%', animation: 'spin 0.8s linear infinite' }} />Signing in…</> : 'Sign in'}
-            </button>
-          </div>
-        ) : (
-          <div style={{ display: 'flex', 'flex-direction': 'column', gap: '15px' }}>
-            <div style={{ 'font-size': '13px', color: 'var(--muted)', 'text-align': 'center', 'line-height': '1.5' }}>
-              {translate('login.totp_hint') || 'Enter the 6-digit code from your authenticator app.'}
-            </div>
-            <div>
-              <label style={labelStyle}>{translate('login.totp_code') || 'Authenticator code'}</label>
-              <input
-                type="text"
-                inputmode="numeric"
-                autocomplete="one-time-code"
-                maxlength="6"
-                value={totpCode()}
-                onInput={e => setTotpCode(e.currentTarget.value.replace(/\D/g, ''))}
-                onKeyDown={onKeyDown}
-                style={{ ...inputStyle, 'font-size': '22px', 'letter-spacing': '0.3em', 'text-align': 'center' }}
-              />
-            </div>
-            <button onClick={handleTotpSubmit} disabled={loading() || totpCode().length !== 6} class="login-btn" style={{ padding: '13px', background: (loading() || totpCode().length !== 6) ? 'var(--bg4)' : 'var(--accent)', border: 'none', 'border-radius': '11px', color: '#fff', 'font-size': '15px', 'font-weight': '700', cursor: (loading() || totpCode().length !== 6) ? 'not-allowed' : 'pointer', display: 'flex', 'align-items': 'center', 'justify-content': 'center', gap: '9px' }}>
-              {loading() ? <><div style={{ width: '17px', height: '17px', border: '2px solid rgba(255,255,255,0.3)', 'border-top': '2px solid #fff', 'border-radius': '50%', animation: 'spin 0.8s linear infinite' }} />Verifying…</> : (translate('login.totp_verify') || 'Verify')}
-            </button>
-            <button type="button" onClick={() => { setTotpRequired(false); setPendingToken(''); setTotpCode(''); setError('') }} style={{ background: 'none', border: 'none', color: 'var(--muted)', cursor: 'pointer', 'font-size': '13px', 'text-decoration': 'underline' }}>
-              ← {translate('login.back') || 'Back'}
-            </button>
-          </div>
-        )}
-      </div>
+              <div>
+                <label class="md-label" for="md-login-password">{translate('signin_password')}</label>
+                <div class="md-login-password">
+                  <input id="md-login-password" class="md-input" type={showPw() ? 'text' : 'password'} value={password()}
+                    autocomplete="current-password" onInput={event => setPassword(event.currentTarget.value)} />
+                  <button type="button" aria-label={translate(showPw() ? 'signin_hide' : 'signin_show')} onClick={() => setShowPw(shown => !shown)}>
+                    <Icon name={showPw() ? 'eyeOff' : 'eye'} />
+                  </button>
+                </div>
+              </div>
+              <label class="md-check">
+                <input type="checkbox" checked={remember()} onChange={event => setRemember(event.currentTarget.checked)} />
+                <span>{translate('signin_remember')}</span>
+              </label>
+              <button type="submit" class="md-btn primary" disabled={loading()}>{translate(loading() ? 'signin_busy' : 'signin_submit')}</button>
+            </form>
+          }>
+            <form onSubmit={event => { event.preventDefault(); submitCode() }}>
+              {/* One real field under six drawn boxes: pasting, the keyboard's
+                  code suggestion and screen readers all work as in any field. */}
+              <div class="md-code">
+                <input ref={element => { codeField = element; queueMicrotask(() => element.focus()) }} type="text" inputmode="numeric" autocomplete="one-time-code"
+                  aria-label={translate('signin_code_label')} aria-describedby="md-code-hint" value={code()}
+                  onInput={event => {
+                    setCode(event.currentTarget.value.replace(/\D/g, '').slice(0, CODE_LENGTH))
+                    event.currentTarget.value = code()
+                  }} />
+                <Index each={Array.from({ length: CODE_LENGTH })}>{(_, index) => (
+                  <span aria-hidden="true" classList={{ on: index === Math.min(code().length, CODE_LENGTH - 1) }}>{code()[index] ?? ''}</span>
+                )}</Index>
+              </div>
+              <button type="submit" class="md-btn primary" disabled={loading() || code().length !== CODE_LENGTH}>
+                {translate(loading() ? 'signin_code_busy' : 'signin_code_submit')}
+              </button>
+              <button type="button" class="md-btn quiet" onClick={back}><Icon name="chevronLeft" />{translate('signin_back')}</button>
+            </form>
+          </Show>
+        </div>
+      </main>
+      <Show when={layout() === 'workspace' || layout() === 'gallery'}>
+        <div class="md-login-side" aria-hidden="true"><LogoMark size={280} /></div>
+      </Show>
     </div>
   )
 }

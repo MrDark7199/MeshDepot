@@ -1,36 +1,41 @@
-import { createSignal, createEffect, onCleanup, onMount, Show, For } from 'solid-js'
-import type { JSX } from 'solid-js'
+import { createSignal, createEffect, createMemo, mergeProps, onCleanup, Show, For, Switch, Match } from 'solid-js'
 import { api } from '../services/api'
 import { useAuth } from '../services/AuthContext'
 import { useI18n } from '../i18n/index'
+import { useTheme } from '../ThemeContext'
+import { isNarrow } from '../hooks/useNarrow'
 import { useUnsavedChanges } from '../utils/unsavedChanges'
 import { StlViewerModal } from './StlViewer'
 import { is3dFile } from '../utils/meshTools'
 import { displayName, displayDescription } from '../utils/designText'
 import { formatDate, formatDateTime } from '../utils/datetime'
-import { ToggleSwitch } from './ToggleSwitch'
 import { UploadFilesModal } from './design/UploadFilesModal'
-import { escapeHtml } from '../utils/sanitizeHtml'
-import { parseChoices, serialiseChoices } from '../utils/customFieldValue'
+import { parseChoices } from '../utils/customFieldValue'
 import { errorKey } from '../utils/errorMessage'
-import type { CustomField, Design, DesignFile, DesignFileEntry, DesignID, DesignImage, Tag, Collection, DesignShare, GcodeMeta, ShareLink } from '../types'
-import { PLATFORM_COLORS, platformLabel } from '../constants/platforms'
-import { buildDescriptionFragment, descriptionCss } from '../utils/description'
-import { browserHandlesClick, gridHref } from '../utils/navlink'
-import { sansFont, monoFont, labelStyle, inputStyle, TAG_COLOR_PRESETS } from '../styles/formStyles'
-import { PAGE_X } from '../constants/layout'
-import { GCODE_FORMATS, FDM_JOB_FORMATS, RESIN_FORMATS, RESIN_VIEWER_FORMATS, SLICER_FORMATS, SLICERS, lowerExt } from '../constants/fileFormats'
-import { isResolvableHost, normalizeSourceUrl } from '../utils/sourceUrl'
+import type { CustomField, Design, DesignFile, DesignFileEntry, DesignID, Tag, Collection, GcodeMeta, ShareLink } from '../types'
+import { platformLabel } from '../constants/platforms'
+import { buildDescriptionFragment } from '../utils/description'
+import { TAG_COLOR_PRESETS } from '../styles/formStyles'
+import { GCODE_FORMATS, RESIN_FORMATS, RESIN_VIEWER_FORMATS, SLICER_FORMATS, lowerExt } from '../constants/fileFormats'
+import { normalizeSourceUrl } from '../utils/sourceUrl'
 import { formatBytes, formatPrintTime } from '../utils/format'
-import { StarRating } from './StarRating'
-import { SlicerButtons } from './SlicerButtons'
-import { ShareLinkSection } from './ShareLinkSection'
+import { Icon } from './Icon'
+import { SlicerButtons, slicerMenu, type SlicerTarget } from './SlicerButtons'
 import { ErrorBox } from './ErrorBox'
-import { designBreadcrumb, type DesignBreadcrumbDeps } from '../app/designBreadcrumb'
+import { Description } from '../design/Description'
+import { Dialog } from '../design/Dialog'
+import { Stars } from '../design/controls'
+import { designActions, designBack, type DesignBreadcrumbDeps } from '../app/designBreadcrumb'
 import { designSyncBanner, type DesignSyncBannerDeps } from '../app/designSyncBanner'
-import { designFilesTab, type DesignFilesTabDeps } from '../app/designFilesTab'
-import { designShareTab, type DesignShareTabDeps } from '../app/designShareTab'
+import { designFiles, designVersions, versionSummary, type DesignFilesTabDeps } from '../app/designFilesTab'
+import { designSharePanel, type DesignShareTabDeps } from '../app/designShareTab'
 import { designEditScreen, type DesignEditScreenDeps } from '../app/designEditScreen'
+import '../design/design.css'
+
+/** Where the workspace keeps whether a design opens on its photos or in 3D. */
+const STAGE_KEY = 'meshdepot_design_stage'
+/** Above this a model is only loaded when asked for: reading it takes seconds. */
+const STAGE_AUTO_BYTES = 30 * 1024 * 1024
 
 export interface DesignPageProps {
   designId:             DesignID
@@ -49,25 +54,8 @@ export interface DesignPageProps {
   syncProgress?:        number
   syncStep?:            { step: string; cur: number; tot: number }
   syncError?:           string
-  /**
-   * The pieces of the navigation bar this page carries itself. It replaces that
-   * bar rather than standing under it, so the way home and the two global
-   * actions are handed in instead of being drawn twice.
-   */
-  chrome?: { logo: () => JSX.Element; globalActions: () => JSX.Element }
 }
 
-/**
- * Full-page design detail view.
- *
- * Layout:
- * - Left column: image gallery (main image + thumbnail strip), 3D view button, slicer buttons.
- * - Right column: name, platform badge, star rating, metadata grid, tags, collections, source URL.
- * - Tabs below: Details · Files · Notes · Share.
- *
- * The breadcrumb bar is sticky and contains back, sync, delete, and edit actions.
- * All mutations reload the design from the API to keep the view in sync.
- */
 /**
  * The design fields the detail view edits inline. Kept separate from `Design`
  * because the form normalizes nullable columns to '' and the hidden flag to
@@ -108,10 +96,22 @@ function formFromDesign(loaded: Design): DesignEditForm {
   }
 }
 
-export function DesignPage(props: DesignPageProps) {
+/**
+ * The page of one design: photos, what can be done with it, its files, and
+ * behind two tabs the print settings with the versions and what is shared.
+ *
+ * The four layouts put the same pieces in different places; each piece is
+ * written once and placed at the end of this component. All mutations reload
+ * the design from the API to keep the view in sync.
+ */
+export function DesignPage(input: DesignPageProps) {
+  // The caller knows a shared design from its list. One opened by its link may
+  // not be on the page that list holds, so the design itself is asked as well.
+  const props = mergeProps(input, { get isReadOnly() { return !!input.isReadOnly || !!design()?.is_shared } })
   const { translate, lang, translateDesigns } = useI18n()
   const t = translate // Kurz-Alias, u. a. für die Fehler-Übersetzung in catch-Blöcken.
   const { user } = useAuth()
+  const { layout } = useTheme()
 
   /**
    * Author line for the header. A design added by hand ("manual") has no real
@@ -129,7 +129,7 @@ export function DesignPage(props: DesignPageProps) {
   const [design, setDesign] = createSignal<Design | null>(null)
   const [isLoading, setIsLoading] = createSignal(true)
   const [activeImageIndex, setActiveImageIndex] = createSignal(0)
-  const [activeTab, setActiveTab] = createSignal<'details' | 'files' | 'gcode' | 'notes' | 'share'>('details')
+  const [activeTab, setActiveTab] = createSignal<'details' | 'gcode' | 'share'>('details')
   const [fileVersions, setFileVersions] = createSignal<DesignFile[]>([])
   const [isLoadingFiles, setIsLoadingFiles] = createSignal(false)
   const [stlViewUrl, setStlViewUrl] = createSignal<string | null>(null)
@@ -139,6 +139,8 @@ export function DesignPage(props: DesignPageProps) {
   const [stlViewZUp, setStlViewZUp] = createSignal(false)
   /** Version the viewer was opened from - where its split tool writes the parts back to. */
   const [stlViewVersionId, setStlViewVersionId] = createSignal<number | null>(null)
+  /** The file on screen, to mark it among the others in the viewer's bar. */
+  const [stlViewEntryId, setStlViewEntryId] = createSignal<number | null>(null)
   /** The older fassung the viewer holds against the one on screen, if any. */
   const [compareUrl, setCompareUrl] = createSignal<string | null>(null)
   const [compareLabel, setCompareLabel] = createSignal('')
@@ -459,9 +461,10 @@ export function DesignPage(props: DesignPageProps) {
     }
   }
 
-  // Loaded when the tab is opened rather than with the design: most visits never
+  // Loaded when the tab or the dialog is opened rather than with the design: most visits never
   // look at it, and it is one request per design otherwise.
-  createEffect(() => { if (activeTab() === 'share') loadShareLinks() })
+  const [shareDialogOpen, setShareDialogOpen] = createSignal(false)
+  createEffect(() => { if (activeTab() === 'share' || shareDialogOpen()) loadShareLinks() })
 
   let shareSearchTimer: ReturnType<typeof setTimeout> | undefined
   /**
@@ -501,8 +504,6 @@ export function DesignPage(props: DesignPageProps) {
   /** True for resin files the server can turn back into a mesh - see {@link RESIN_VIEWER_FORMATS}. */
   const isResinViewable = (name: string) => RESIN_VIEWER_FORMATS.includes(lowerExt(name))
 
-  /** True for machine-ready printer files (g-code, other FDM jobs and resin). */
-
   /** Compact one-line summary of the print parameters for the file list. */
   const gcodeSummary = (m: GcodeMeta): string => {
     const parts: string[] = []
@@ -511,13 +512,13 @@ export function DesignPage(props: DesignPageProps) {
       if (m.exposure_time != null) parts.push(`${m.exposure_time} s`)
       if (m.print_time) parts.push(m.print_time)
       if (m.resin_volume != null) parts.push(`${m.resin_volume} ml`)
-      return parts.join(' · ')
+      return parts.join(', ')
     }
     if (m.nozzle_temp != null || m.bed_temp != null) parts.push(`${m.nozzle_temp ?? '–'}/${m.bed_temp ?? '–'} °C`)
-    if (m.infill != null) parts.push(`${m.infill} %`)
+    if (m.infill != null) parts.push(`${m.infill} % ${translate('label_infill').toLowerCase()}`)
     if (m.print_time) parts.push(m.print_time)
     if (m.filament_used_g != null) parts.push(`${m.filament_used_g} g`)
-    return parts.join(' · ')
+    return parts.join(', ')
   }
 
   /** Filament usage as text (weight and/or length), null when neither is known. */
@@ -525,7 +526,7 @@ export function DesignPage(props: DesignPageProps) {
     const p: string[] = []
     if (m.filament_used_g != null) p.push(`${m.filament_used_g} g`)
     if (m.filament_used_m != null) p.push(`${m.filament_used_m} m`)
-    return p.length ? p.join(' · ') : null
+    return p.length ? p.join(', ') : null
   }
 
   /** Suggestion for the next version: the highest existing number + 1.0, mirroring the backend. */
@@ -556,7 +557,7 @@ export function DesignPage(props: DesignPageProps) {
         { label: translate('label_bottom_exposure_time'),  value: m.bottom_exposure_time != null ? `${m.bottom_exposure_time} s` : null },
         { label: translate('label_bottom_layers'),         value: m.bottom_layers != null ? String(m.bottom_layers) : null },
         { label: translate('label_light_off_time'),        value: m.light_off_time != null ? `${m.light_off_time} s` : null },
-        { label: translate('label_print_time'),            value: m.print_time || null },
+        { label: translate('dsgn_print_time'),            value: m.print_time || null },
         { label: translate('label_layer_count'),           value: m.layer_count != null ? String(m.layer_count) : null },
         { label: translate('label_resin_volume'),          value: m.resin_volume != null ? `${m.resin_volume} ml` : null },
         { label: translate('label_resin_weight'),          value: m.resin_weight != null ? `${m.resin_weight} g` : null },
@@ -580,7 +581,7 @@ export function DesignPage(props: DesignPageProps) {
       { label: translate('label_nozzle_temp'),     value: m.nozzle_temp != null ? `${m.nozzle_temp} °C` : null },
       { label: translate('label_bed_temp'),        value: m.bed_temp != null ? `${m.bed_temp} °C` : null },
       { label: translate('label_infill'),          value: m.infill != null ? `${m.infill} %` : null },
-      { label: translate('label_print_time'),      value: m.print_time || null },
+      { label: translate('dsgn_print_time'),      value: m.print_time || null },
       { label: translate('label_filament_used'),   value: filamentText(m) },
       { label: translate('label_nozzle_diameter'), value: m.nozzle_diameter != null ? `${m.nozzle_diameter} mm` : null },
       { label: translate('label_filament_type'),   value: m.filament_type || null },
@@ -597,7 +598,10 @@ export function DesignPage(props: DesignPageProps) {
     // an image reloads the design, and the spinner would tear the form down
     // mid-edit, form contents and scroll position with it.
     const quiet = isEditing()
-    if (!quiet) setIsLoading(true)
+    // The spinner is for the first load. A design already on screen is replaced in
+    // place, or a photo taken in the viewer would tear that viewer down.
+    const showSpinner = !quiet && !design()
+    if (showSpinner) setIsLoading(true)
     try {
       const response = await api.getDesign(props.designId)
       const loaded = response.data
@@ -629,7 +633,7 @@ export function DesignPage(props: DesignPageProps) {
       const key = errorKey(failure, 'error.not_found')
       setDesign(null)
       setErrorMessage(key === 'error.not_found' ? translate('design_unavailable_hint') : t(key))
-    } finally { if (!quiet) setIsLoading(false) }
+    } finally { if (showSpinner) setIsLoading(false) }
   }
 
   /**
@@ -648,26 +652,36 @@ export function DesignPage(props: DesignPageProps) {
     setCompareUrl(api.entryUrl(props.designId, olderVersionId, olderEntry.id))
     setCompareLabel('v' + versionNumber(olderVersionId))
     setBaseLabel('v' + versionNumber(newerVersionId))
-    setStlViewUrl(api.entryUrl(props.designId, newerVersionId, newerEntry.id))
     setStlViewFilename(newerEntry.filename)
     setStlViewName(newerEntry.filename)
     setStlViewZUp(false)
     setStlViewVersionId(newerVersionId)
+    setStlViewEntryId(newerEntry.id)
+    setStlViewUrl(api.entryUrl(props.designId, newerVersionId, newerEntry.id))
   }
 
+  const viewerSource = (fileVersionId: number, entry: DesignFileEntry) => isResinFile(entry.filename)
+    ? { url: api.pwmxMeshUrl(props.designId, fileVersionId, entry.id), filename: 'model.stl', zUp: true }
+    : { url: api.entryUrl(props.designId, fileVersionId, entry.id), filename: entry.filename, zUp: false }
+
   const showEntryInViewer = (fileVersionId: number, entry: DesignFileEntry) => {
+    const source = viewerSource(fileVersionId, entry)
     setCompareUrl(null)
-    const resin = isResinFile(entry.filename)
-    if (resin) {
-      setStlViewUrl(api.pwmxMeshUrl(props.designId, fileVersionId, entry.id))
-      setStlViewFilename('model.stl')
-    } else {
-      setStlViewUrl(api.entryUrl(props.designId, fileVersionId, entry.id))
-      setStlViewFilename(entry.filename)
-    }
-    setStlViewZUp(resin)
+    setStlViewFilename(source.filename)
+    setStlViewZUp(source.zUp)
     setStlViewName(entry.filename)
     setStlViewVersionId(fileVersionId)
+    setStlViewEntryId(entry.id)
+    setStlViewUrl(source.url)
+  }
+
+  /** The files of the viewer's version it can show, for its title bar. */
+  const viewerFiles = () => {
+    const versionId = stlViewVersionId()
+    if (compareUrl() || !versionId) return undefined
+    return (fileVersions().find(version => version.id === versionId)?.entries ?? [])
+      .filter(entry => is3dFile(entry.filename) || isGcodeFile(entry.filename) || isResinViewable(entry.filename))
+      .map(entry => ({ name: entry.filename, active: entry.id === stlViewEntryId(), open: () => showEntryInViewer(versionId, entry) }))
   }
 
   /**
@@ -685,7 +699,6 @@ export function DesignPage(props: DesignPageProps) {
     const fileVersion = versions.find(v => v.id === fvId)
     const entry = fileVersion?.entries?.find(en => en.id === entryId)
     if (!fileVersion || !entry) return
-    setActiveTab('files')
     showEntryInViewer(fileVersion.id, entry)
   }
 
@@ -755,6 +768,21 @@ export function DesignPage(props: DesignPageProps) {
     if (!cv) return null
     const entries = (cv.entries || []).filter(entry => SLICER_FORMATS.includes(lowerExt(entry.filename)))
     return entries.length > 0 ? { fileVersionId: cv.id, entries } : null
+  }
+
+  // A project file comes with plates and settings, a mesh is the next best, and
+  // g-code has already been sliced.
+  const [pickedSlicerEntry, setPickedSlicerEntry] = createSignal<number | null>(null)
+  const slicerRank = (name: string) => {
+    const at = ['3mf', 'step', 'stp', 'stl', 'obj', 'amf'].indexOf(lowerExt(name))
+    return at < 0 ? 9 : at
+  }
+  const slicerTarget = (): SlicerTarget | null => {
+    const found = slicerEntries()
+    if (!found) return null
+    const picked = found.entries.find(entry => entry.id === pickedSlicerEntry())
+      ?? found.entries.reduce((best, entry) => slicerRank(entry.filename) < slicerRank(best.filename) ? entry : best)
+    return { designId: props.designId, ...found, selectedId: picked.id, onSelect: setPickedSlicerEntry }
   }
 
   // - Actions ---------------------------------
@@ -1080,21 +1108,115 @@ export function DesignPage(props: DesignPageProps) {
     addSelectedTag({ id: takeProvisionalId(), name, color: newTagColor() })
   }
 
-  const GRADIENT_FALLBACK = `linear-gradient(135deg, #1a1a2e, #16213e, #0f3460)`
 
-  const setFileInputRef = (element: HTMLInputElement) => { fileInputRef = element }
+
+  /** What the viewer hands back, written to the version it was opened from. The
+   *  request has to throw on failure: that is the only way the viewer learns of it. */
+  const saveViewerFiles = async (versionId: number | null, files: File[]) => {
+    if (!versionId) throw new Error('no version')
+
+    // Collisions are resolved here rather than in the viewer, because this
+    // is the side that knows what the version already holds. A second run
+    // of the split tool produces the same names as the first, and the
+    // server rejects the whole batch on the first duplicate - so the parts
+    // get the next free name instead of an error the user cannot act on.
+    const taken = new Set(
+      (fileVersions().find(version => version.id === versionId)?.entries ?? [])
+        .map(entry => entry.filename.toLowerCase()),
+    )
+    const freeName = (filename: string) => {
+      if (!taken.has(filename.toLowerCase())) { taken.add(filename.toLowerCase()); return filename }
+      const dot = filename.lastIndexOf('.')
+      const stem = dot > 0 ? filename.slice(0, dot) : filename
+      const extension = dot > 0 ? filename.slice(dot) : ''
+      for (let suffix = 2; ; suffix++) {
+        const candidate = `${stem}-${suffix}${extension}`
+        if (!taken.has(candidate.toLowerCase())) { taken.add(candidate.toLowerCase()); return candidate }
+      }
+    }
+
+    const formData = new FormData()
+    for (const file of files) formData.append('file', new File([file], freeName(file.name), { type: file.type }))
+    await api.addEntries(props.designId, versionId, formData)
+    props.showToast(translate('toast_file_uploaded'))
+    loadFiles()
+  }
+
+  const saveViewerImage = async (name: string, blob: Blob) => {
+    const uploaded = await uploadDesignImage([new File([blob], `${(name || 'modell').replace(/[^\w.-]+/g, '_')}-foto.png`, { type: 'image/png' })])
+    // The upload helper swallows errors itself (toast); without re-raising, the viewer would
+    // acknowledge a failure as "added".
+    if (uploaded === 0) throw new Error('upload failed')
+  }
+
+  const saveNotes = async () => {
+    const notes = editForm().notes
+    try {
+      // Updates the loaded design in place instead of calling loadDesign(): a
+      // reload would fetch everything to apply a field we just sent ourselves.
+      await api.updateDesign(props.designId, { notes })
+      setDesign(current => (current ? { ...current, notes } : current))
+      setNotesOpen(false)
+      props.showToast(translate('toast_design_saved'))
+    } catch (failure: unknown) {
+      props.showToast(t(errorKey(failure)), 'error')
+    }
+  }
+  const [notesOpen, setNotesOpen] = createSignal(false)
+  const cancelNotes = () => { setEditForm(form => ({ ...form, notes: design()?.notes || '' })); setNotesOpen(false) }
+
+  /** Shows one of the page's tabs from its top. */
+  const openTab = (tab: 'details' | 'gcode' | 'share') => { setActiveTab(tab); window.scrollTo(0, 0) }
+
+  // - The workspace's main surface: the photos, or a file in 3D - //
+  const [stageMode, setStageMode] = createSignal<'photos' | '3d'>(localStorage.getItem(STAGE_KEY) === 'photos' ? 'photos' : '3d')
+  const [stagePicked, setStagePicked] = createSignal<{ versionId: number; entryId: number } | null>(null)
+  const chooseStage = (mode: 'photos' | '3d') => { localStorage.setItem(STAGE_KEY, mode); setStageMode(mode); setStageAsked(true) }
+  const [stageAsked, setStageAsked] = createSignal(false)
+  const stageFile = () => {
+    const picked = stagePicked()
+    const version = picked && fileVersions().find(candidate => candidate.id === picked.versionId)
+    const entry = version?.entries?.find(candidate => candidate.id === picked!.entryId)
+    if (version && entry) return { versionId: version.id, entry }
+    const first = firstPreviewEntry()
+    return first && currentVersion() ? { versionId: currentVersion()!.id, entry: first } : null
+  }
+  const stageIs3d = () => {
+    const file = stageFile()
+    if (layout() !== 'workspace' || isNarrow() || stageMode() !== '3d' || !file) return false
+    return stageAsked() || (file.entry.size_bytes || 0) <= STAGE_AUTO_BYTES
+  }
+  /** Changes only when another file is on stage, so a reload of the list does not
+   *  start the viewer over. */
+  const stageKey = createMemo(() => {
+    const file = stageIs3d() && !stlViewUrl() ? stageFile() : null
+    return file ? `${file.versionId}-${file.entry.id}` : ''
+  })
+
+  const slicerGroups = () => { const target = slicerTarget(); return target ? slicerMenu(target, translate) : [] }
+  const openUploadVersion = () => { setUploadError(''); setUploadVersionOpen(true) }
 
   const designBreadcrumbDeps: DesignBreadcrumbDeps = {
-    props, translate, design, shownName, isLoading, enterEditMode,
-    openUploadVersion: () => { setUploadError(''); setUploadVersionOpen(true) },
+    props, translate, design, enterEditMode, openUploadVersion,
+    openShare: () => setShareDialogOpen(true), openPrints: () => openTab('gcode'), slicers: slicerGroups,
     guardClose, setConfirmDelete, startSyncStream,
   }
 
   const designSyncBannerDeps: DesignSyncBannerDeps = { props, translate }
 
   const designFilesTabDeps: DesignFilesTabDeps = {
-    props, translate, lang, user, design, activeTab, fileVersions, isLoadingFiles, expandedVersionIds,
-    setExpandedVersionIds, collapsedFolders, setCollapsedFolders, deleteFileEntry, setConfirmDeleteFileId,
+    props, translate, lang, fileVersions, currentVersion, isLoadingFiles, openUploadVersion,
+    openPrints: () => openTab('gcode'),
+    slicerEntryId: () => slicerTarget()?.selectedId ?? null,
+    stagedEntryId: () => stageIs3d() ? stageFile()!.entry.id : null,
+    // The workspace has the model on its main surface, so a click on a file puts
+    // it there. Elsewhere it opens the viewer.
+    get stageEntry() {
+      return layout() === 'workspace' && !isNarrow()
+        ? (versionId: number, entry: DesignFileEntry) => { setStagePicked({ versionId, entryId: entry.id }); chooseStage('3d') }
+        : undefined
+    },
+    expandedVersionIds, setExpandedVersionIds, collapsedFolders, setCollapsedFolders, deleteFileEntry, setConfirmDeleteFileId,
     openAddFiles: (fileVersionId: number) => { setUploadFolder(''); setAddFilesToVersionId(fileVersionId) },
     openNewFolder: (fileVersionId: number) => { setFolderName(''); setFolderDialog({ versionId: fileVersionId }) },
     // The field opens on the folder's own name, not on its path: renaming
@@ -1112,7 +1234,7 @@ export function DesignPage(props: DesignPageProps) {
   }
 
   const designEditScreenDeps: DesignEditScreenDeps = {
-    translate, logo: props.chrome?.logo, shownName, editForm, setEditForm, errorMessage, isSaving, saveDesign,
+    translate, shownName, editForm, setEditForm, errorMessage, isSaving, saveDesign,
     cancelEdit: () => guardClose(exitEditMode),
     galleryImages, effectiveCoverId, stageCover, isStagedDelete, toggleDeleteImage,
     pendingImages, addPendingImages, removePendingImage,
@@ -1125,533 +1247,481 @@ export function DesignPage(props: DesignPageProps) {
   }
 
   const designShareTabDeps: DesignShareTabDeps = {
-    props, translate, lang, design, activeTab, shareOpen, setShareOpen, shareEmailInput,
+    props, translate, lang, design, shareOpen, setShareOpen, shareEmailInput,
     setShareEmailInput, shareUserSuggestions, loadShareUserSuggestions, sharePicked, setSharePicked,
     pickShareUser, shareWithUsers, unshareUser, isSharing, shareLinks, createShareLink,
     deleteShareLink, copyShareLink, copiedToken, creatingLink, linkDays, setLinkDays,
   }
 
+  // - The pieces of the page - //
 
-  // The room at the bottom is for the detail view, whose last tab should not end
-  // flush with the window. The edit screen brings its own and would only be
-  // pushed into a scrollbar by it.
+  /** Who made it and where it is from. */
+  const byline = () => {
+    const platform = () => design()!.source_platform
+    const source = () => design()!.source_url
+    // A design of one's own names no platform; its link, if any, is its host.
+    const place = () => platform() && platform() !== 'manual' ? platformLabel(platform()!, translate)
+      : source() ? source()!.replace(/^https?:\/\/(www\.)?/, '').split('/')[0] : ''
+    return (
+      <span class="md-design-by">
+        <Show when={shownAuthor()}>{translate('card_by')} {shownAuthor()}</Show>
+        <Show when={place()} fallback={<Show when={platform() === 'manual'}><span>{shownAuthor() ? '' : platformLabel('manual', translate)}</span></Show>}>
+          <Show when={shownAuthor()}> {translate('dsgn_on_platform')} </Show>
+          <Show when={source()} fallback={place()}><a href={source()} target="_blank" rel="noopener" title={source()}>{place()}<Icon name="external" size={14} /></a></Show>
+        </Show>
+      </span>
+    )
+  }
+
+  const rate = async (rating: number) => {
+    setDesign(current => current ? { ...current, rating } : current)
+    setEditForm(form => ({ ...form, rating }))
+    try { await api.updateDesign(props.designId, { rating }) } catch {}
+  }
+
+  const head = () => (
+    <div class="md-design-head">
+      <h1 class="md-h1">{shownName()}</h1>
+      <div class="md-design-sub">
+        <span>{byline()}<Show when={layout() === 'ink' && !isNarrow() && design()!.created_at}><span class="md-muted">, {translate('dsgn_added', { date: formatDate(design()!.created_at!, lang()) })}</span></Show></span>
+        <span class="md-design-rating">
+          <Stars value={design()!.rating || 0} onChange={props.isReadOnly ? undefined : rate} />
+          <Show when={layout() === 'ink' && !isNarrow() && !props.isReadOnly}>
+            <span class="md-muted">{design()!.rating ? translate('dsgn_you_gave', { count: design()!.rating! }) : translate('dsgn_not_rated')}</span>
+          </Show>
+        </span>
+      </div>
+      <Show when={isTranslated()}>
+        <div class="md-design-translated">
+          <span class="md-muted">{translate(showOriginal() ? 'design_showing_original' : 'design_translated_badge')}</span>
+          <button class="md-design-link-button" onClick={() => setShowOriginal(original => !original)}>{translate(showOriginal() ? 'design_show_translation' : 'design_show_original')}</button>
+        </div>
+      </Show>
+    </div>
+  )
+
+  const bar = () => (
+    <div class="md-design-bar">{designBack(designBreadcrumbDeps)}{designActions(designBreadcrumbDeps)}</div>
+  )
+
+  const openFirstIn3d = () => showEntryInViewer(currentVersion()!.id, firstPreviewEntry()!)
+  const view3dButton = () => (
+    <Show when={firstPreviewEntry()}>
+      <button class="md-btn" onClick={openFirstIn3d}><Icon name="cube" />{translate('dsgn_view_3d')}</button>
+    </Show>
+  )
+  const downloadButton = (primary = false) => (
+    <Show when={currentVersion()}>
+      <a class={`md-btn ${primary ? 'primary' : ''}`} href={api.downloadUrl(props.designId, currentVersion()!.id)}>
+        <Icon name="download" />{primary
+          ? layout() === 'ink' ? [translate('dsgn_download_all'), versionSummary(currentVersion()!, translate).size].filter(Boolean).join(', ') : translate('btn_download')
+          : translate(layout() === 'ink' ? 'dsgn_download_all' : 'dsgn_download_zip')}
+      </a>
+    </Show>
+  )
+  /** The main thing to do with a design. A phone has no slicer to open it in, so
+   *  there it is the download. */
+  const mainActions = () => (
+    <div class="md-design-main" classList={{ bare: !slicerTarget() }}>
+      <Show when={!isNarrow()} fallback={<>{downloadButton(true)}{view3dButton()}</>}>
+        <Show when={slicerTarget()}>{target => <SlicerButtons target={target()} />}</Show>
+        <Show when={layout() !== 'workspace'}>{view3dButton()}</Show>
+        {downloadButton()}
+        <Show when={layout() === 'ink' && !props.isReadOnly}>
+          <button class="md-btn" onClick={() => setShareDialogOpen(true)}>{translate('tab_share')}</button>
+        </Show>
+      </Show>
+    </div>
+  )
+
+  /** The figures worth reading at a glance, taken from the first sliced file. */
+  const facts = () => {
+    const meta = currentPrintEntries()[0]?.gcode_meta
+    const version = currentVersion()
+    const used = meta?.kind === 'resin'
+      ? { label: translate('label_resin_volume'), value: meta.resin_volume != null ? `${meta.resin_volume} ml` : null }
+      : { label: translate('dsgn_filament'), value: meta ? [meta.filament_used_g != null ? `${meta.filament_used_g} g` : '', meta.filament_type || ''].filter(Boolean).join(' ') : null }
+    const list: { label: string; value: string | null | undefined }[] = [
+      { label: translate('dsgn_print_time'), value: design()!.print_time_minutes ? formatPrintTime(design()!.print_time_minutes!) : meta?.print_time },
+      used,
+      { label: translate('label_layer_height'), value: meta?.layer_height != null ? `${meta.layer_height} mm` : null },
+    ]
+    if (layout() === 'workspace' && !isNarrow()) {
+      list.push({ label: translate('label_infill'), value: meta?.infill != null ? `${meta.infill} %` : null })
+      list.push({ label: translate('dsgn_temps'), value: meta?.nozzle_temp != null && meta.bed_temp != null
+        ? translate('dsgn_temps_value', { nozzle: meta.nozzle_temp, bed: meta.bed_temp }) : null })
+    } else if (layout() !== 'ink') {
+      list.push({ label: translate('label_version'), value: version ? layout() === 'gallery'
+        ? translate('dsgn_version_added', { version: version.version, date: formatDate(version.created_at, lang()) }) : version.version : null })
+    }
+    return list.filter(item => item.value)
+  }
+  const factList = () => (
+    <Show when={facts().length > 0}>
+      <dl class="md-design-facts"><For each={facts()}>{fact => <div><dt>{fact.label}</dt><dd>{fact.value}</dd></div>}</For></dl>
+    </Show>
+  )
+
+  const [brokenImages, setBrokenImages] = createSignal<string[]>([])
+  const stepImage = (by: number) => setActiveImageIndex(at => (at + by + galleryImages().length) % galleryImages().length)
+  let touchStart: Touch | null = null
+  const endSwipe = (event: TouchEvent) => {
+    const from = touchStart, to = event.changedTouches[0]
+    touchStart = null
+    if (!from || galleryImages().length < 2) return
+    const across = to.clientX - from.clientX
+    if (Math.abs(across) > 40 && Math.abs(across) > 2 * Math.abs(to.clientY - from.clientY)) stepImage(across < 0 ? 1 : -1)
+  }
+  const photo = () => (
+    <div class="md-design-photo" onTouchStart={event => { touchStart = event.touches.length === 1 ? event.touches[0] : null }} onTouchEnd={endSwipe}>
+      <Show when={currentImageUrl() && !brokenImages().includes(currentImageUrl()!)} fallback={
+        <div class="md-design-nophoto">
+          <Icon name="image" size={40} />
+          <span>{translate('dsgn_no_photos')}</span>
+          <Show when={!props.isReadOnly}><button class="md-btn small" onClick={enterEditMode}>{translate('dsgn_add_photos')}</button></Show>
+        </div>
+      }>
+        <img src={currentImageUrl()!} alt={design()!.name} onError={() => setBrokenImages(list => [...list, currentImageUrl()!])} />
+      </Show>
+      <Show when={galleryImages().length > 1}>
+        <button class="md-design-step prev" onClick={() => stepImage(-1)} aria-label={translate('dsgn_photo_prev')}><Icon name="chevronLeft" /></button>
+        <button class="md-design-step next" onClick={() => stepImage(1)} aria-label={translate('dsgn_photo_next')}><Icon name="chevronRight" /></button>
+        <span class="md-design-count">{translate('dsgn_photo_of', { at: Math.min(activeImageIndex(), galleryImages().length - 1) + 1, count: galleryImages().length })}</span>
+      </Show>
+    </div>
+  )
+
+  const thumbs = () => (
+    <Show when={galleryImages().length > 1 || (layout() === 'gallery' && firstPreviewEntry())}>
+      <div class="md-design-thumbs">
+        <For each={galleryImages()}>{(image, index) => (
+          <button classList={{ on: activeImageIndex() === index() }} aria-current={activeImageIndex() === index() ? 'true' : undefined}
+            // Which one is the cover. Choosing another happens on the edit screen.
+            title={image.id > 0 && effectiveCoverId() === image.id ? translate('label_cover') : undefined}
+            aria-label={translate('dsgn_photo_show', { count: index() + 1 })} onClick={() => setActiveImageIndex(index())}>
+            <img src={api.coverUrl(image.path)} alt="" loading="lazy" />
+          </button>
+        )}</For>
+        <Show when={layout() === 'gallery' && firstPreviewEntry()}>
+          <button class="tile" onClick={openFirstIn3d}><Icon name="cube" size={24} />{translate('dsgn_view_3d_short')}</button>
+        </Show>
+      </div>
+    </Show>
+  )
+
+  /** The workspace shows a file in 3D where the other layouts show a photo. */
+  const stage = () => (
+    <div class="md-design-stage">
+      <Show when={stageIs3d()} fallback={photo()}>
+        <Show when={stageKey()} keyed>{_key => {
+          const file = stageFile()!
+          const source = viewerSource(file.versionId, file.entry)
+          return <StlViewerModal embedded url={source.url} filename={source.filename} zUp={source.zUp} designName={file.entry.filename}
+            onSaveImage={props.isReadOnly ? undefined : blob => saveViewerImage(file.entry.filename, blob)}
+            onSaveFiles={props.isReadOnly ? undefined : files => saveViewerFiles(file.versionId, files)}
+            onExpand={() => showEntryInViewer(file.versionId, file.entry)} onClose={() => chooseStage('photos')} />
+        }}</Show>
+      </Show>
+      <Show when={stageFile()}>
+        <div class="md-seg md-design-stage-seg">
+          <button class={stageIs3d() ? '' : 'on'} aria-pressed={!stageIs3d()} onClick={() => chooseStage('photos')}>{translate('dsgn_photos')}</button>
+          <button class={stageIs3d() ? 'on' : ''} aria-pressed={stageIs3d()} onClick={() => chooseStage('3d')}>{translate('dsgn_view_3d_short')}</button>
+        </div>
+      </Show>
+    </div>
+  )
+
+  const description = (fold: boolean) => (
+    <Show when={shownDescription()} fallback={<p class="md-muted">{translate('label_no_description')}</p>}>
+      <Description fold={fold} build={descriptionFragment} />
+    </Show>
+  )
+  const descriptionBlock = () => (
+    <section class="md-design-block"><h2 class="md-h2">{translate('field_description')}</h2>{description(true)}</section>
+  )
+
+  const notesText = () => (
+    <Show when={notesOpen()} fallback={
+      <Show when={design()!.notes?.trim()} fallback={
+        <Show when={!props.isReadOnly} fallback={<p class="md-muted">{translate('notes_no_notes')}</p>}>
+          <button class="md-design-link-button" onClick={() => setNotesOpen(true)}>{translate('dsgn_add_note')}</button>
+        </Show>
+      }>
+        <p class="md-design-notes">{design()!.notes}</p>
+        <Show when={!props.isReadOnly}><button class="md-design-link-button" onClick={() => setNotesOpen(true)}>{translate('dsgn_edit_note')}</button></Show>
+      </Show>
+    }>
+      <div class="md-design-notes-form">
+        <textarea class="md-input" rows={5} value={editForm().notes} aria-label={translate('dsgn_your_notes')} placeholder={translate('notes_placeholder')}
+          ref={element => queueMicrotask(() => element.focus())}
+          onInput={event => { const notes = event.currentTarget.value; setEditForm(form => ({ ...form, notes })) }} />
+        <div class="md-row">
+          <button class="md-btn small primary" onClick={saveNotes}>{translate('btn_save')}</button>
+          <button class="md-btn small" onClick={cancelNotes}>{translate('btn_cancel')}</button>
+        </div>
+      </div>
+    </Show>
+  )
+  const notesBlock = () => <section class="md-design-block"><h2 class="md-h2">{translate('dsgn_your_notes')}</h2>{notesText()}</section>
+
+  const tagList = () => (
+    <Show when={design()!.tags?.length} fallback={<span class="md-muted">{translate('label_no_tags')}</span>}>
+      <span class="md-design-tags"><For each={design()!.tags}>{tag => <span class="md-tag"><i style={{ background: tag.color }} /><span class="md-ellipsis">{tag.name}</span></span>}</For></span>
+    </Show>
+  )
+  const collectionList = () => (
+    <span class="md-design-collections">
+      <Show when={designCollectionIds().length === 0}><span class="md-muted">{translate('label_not_in_collection')}</span></Show>
+      <For each={props.allCollections.filter(collection => designCollectionIds().includes(collection.id))}>{collection => (
+        <Show when={props.onOpenCollection} fallback={<span>{collection.name}</span>}>
+          <button class={layout() === 'ink' ? 'md-btn small' : 'md-design-link-button'} onClick={() => props.onOpenCollection?.(collection.id)}>{collection.name}</button>
+        </Show>
+      )}</For>
+      {/* A collection the design is in but that is hidden: show a neutral
+          placeholder instead of its name, so the design still reads as "in a
+          collection" without revealing which. */}
+      <For each={selectedCollections().filter(collection => collection.is_hidden)}>{() => (
+        <span class="md-design-hidden"><Icon name="eyeOff" size={16} />{translate('col_hidden_placeholder')}</span>
+      )}</For>
+    </span>
+  )
+
+  const customFieldText = (field: CustomField) => field.field_type === 'boolean'
+    ? translate(field.value === '1' || field.value === 'true' ? 'label_yes' : 'label_no')
+    : field.field_type === 'multiselect' ? (parseChoices(field.value).join(', ') || '-') : (field.value || '-')
+  /** Everything else known about the design, the reader's own fields last. */
+  const details = () => [
+    { label: translate('field_category'), value: design()!.category },
+    { label: translate('field_license'), value: design()!.license },
+    { label: translate('label_updated'), value: design()!.updated_at ? formatDateTime(design()!.updated_at!, lang()) : '' },
+    ...customFields().filter(field => field.present).map(field => ({ label: field.name, value: customFieldText(field) })),
+  ].filter(item => item.value)
+  const detailRows = () => <For each={details()}>{item => <div><dt>{item.label}</dt><dd>{item.value}</dd></div>}</For>
+  const detailList = () => <Show when={details().length}><dl class="md-design-details">{detailRows()}</dl></Show>
+
+  const tabs = (first: string) => (
+    <nav class="md-design-tabs" aria-label={translate('dsgn_sections')}>
+      <For each={['details', 'gcode', ...(props.isReadOnly ? [] : ['share'])] as ('details' | 'gcode' | 'share')[]}>{tab => (
+        <button classList={{ on: activeTab() === tab }} aria-current={activeTab() === tab ? 'page' : undefined} onClick={() => openTab(tab)}>
+          {tab === 'details' ? first : tab === 'gcode' ? translate('dsgn_prints') : translate('dsgn_shared_links')}
+        </button>
+      )}</For>
+    </nav>
+  )
+
+  const files = () => designFiles(designFilesTabDeps)
+  const note = () => designSyncBanner(designSyncBannerDeps)
+  const isIn = (name: string) => !isNarrow() && layout() === name
+
+  /** The same pieces, put together the way each layout does it. */
+  const overview = () => (
+    <Switch>
+      <Match when={isNarrow()}>
+        <div class="md-design-lead">{photo()}{head()}</div>
+        {/* Where the photo is only a small picture beside the name, the others
+            are reached from the row below; elsewhere by swiping. */}
+        <Show when={layout() === 'workspace' || layout() === 'ink'}>{thumbs()}</Show>
+        {mainActions()}
+        <Show when={layout() === 'workspace'}>{note()}</Show>
+        {factList()}
+        <Show when={layout() !== 'workspace'}>{note()}</Show>
+        {files()}
+        {descriptionBlock()}
+        {notesBlock()}
+        <section class="md-design-block"><h2 class="md-h2">{translate('label_tags')}</h2>{tagList()}</section>
+        <section class="md-design-block"><h2 class="md-h2">{translate('collection_title')}</h2>{collectionList()}</section>
+        {detailList()}
+      </Match>
+      <Match when={isIn('refined')}>
+        {bar()}
+        <div class="md-design-columns">
+          <div>
+            {photo()}{thumbs()}
+            <dl class="md-design-details">
+              <div><dt>{translate('label_tags')}</dt><dd>{tagList()}</dd></div>
+              <div><dt>{translate('collection_title')}</dt><dd>{collectionList()}</dd></div>
+              <div><dt>{translate('dsgn_your_notes')}</dt><dd>{notesText()}</dd></div>
+              {detailRows()}
+            </dl>
+          </div>
+          <div>{head()}{mainActions()}{factList()}{note()}{files()}</div>
+        </div>
+        {tabs(translate('field_description'))}
+        <div class="md-design-text">{description(false)}</div>
+      </Match>
+      <Match when={isIn('workspace')}>
+        <div class="md-design-desk">
+          <div class="md-design-center">
+            <div class="md-design-bar">{designBack(designBreadcrumbDeps)}<h1 class="md-h1 md-ellipsis" title={shownName()}>{shownName()}</h1></div>
+            {stage()}
+            <Show when={!stageIs3d()}>{thumbs()}</Show>
+            <div class="md-design-two">{descriptionBlock()}{notesBlock()}</div>
+          </div>
+          <aside class="md-design-side">
+            {designActions(designBreadcrumbDeps)}
+            {head()}{mainActions()}{note()}{factList()}{files()}
+            <h3 class="md-h3">{translate('label_tags')}</h3>{tagList()}
+            <h3 class="md-h3">{translate('collection_title')}</h3>{collectionList()}
+            <Show when={details().length}><h3 class="md-h3">{translate('tab_details')}</h3>{detailList()}</Show>
+          </aside>
+        </div>
+      </Match>
+      <Match when={isIn('gallery')}>
+        <div class="md-design-columns">
+          <div>{photo()}{thumbs()}<div class="md-design-two">{descriptionBlock()}{notesBlock()}</div></div>
+          <div>
+            {bar()}{head()}{mainActions()}{note()}{factList()}{files()}
+            <div class="md-design-foot">{tagList()}</div>
+            {detailList()}
+            <div class="md-design-foot">{collectionList()}</div>
+          </div>
+        </div>
+      </Match>
+      <Match when={isIn('ink')}>
+        {designBack(designBreadcrumbDeps)}
+        <div class="md-design-columns">
+          <div>{photo()}{thumbs()}</div>
+          <div>
+            <div class="md-design-title">{head()}{designActions(designBreadcrumbDeps)}</div>
+            {mainActions()}{factList()}{description(true)}{tagList()}
+          </div>
+        </div>
+        {note()}
+        <div class="md-design-two">
+          {notesBlock()}
+          <section class="md-design-block"><h2 class="md-h2">{translate('collection_title')}</h2>{collectionList()}</section>
+        </div>
+        {files()}
+        <Show when={details().length}><section class="md-design-block framed"><h2 class="md-h2">{translate('tab_details')}</h2>{detailList()}</section></Show>
+      </Match>
+    </Switch>
+  )
+
+  /** One section per sliced file of the current version. The filename heads every
+   *  one, a single one included: without it nothing says what the values belong to. */
+  const printSettings = () => (
+    <section class="md-design-prints">
+      <For each={currentPrintEntries()} fallback={
+        <div><h2 class="md-h2">{translate('dsgn_print_settings')}</h2><p class="md-muted">{translate('dsgn_no_prints')}</p></div>
+      }>{entry => (
+        <div>
+          <h2 class="md-h3">{entry.filename}</h2>
+          <dl class="md-design-figures"><For each={printFields(entry.gcode_meta!).filter(item => item.value)}>{item => <div><dt>{item.label}</dt><dd>{item.value}</dd></div>}</For></dl>
+        </div>
+      )}</For>
+    </section>
+  )
+
+  /** The two tabs beside the overview, under a short version of the head. */
+  const subpage = () => (
+    <>
+      <Show when={!isNarrow()}><div>{designBack(designBreadcrumbDeps)}</div></Show>
+      <div class="md-design-brief">
+        <Show when={galleryImages().length}><img src={api.coverUrl((galleryImages().find(image => image.id === persistedCoverId()) ?? galleryImages()[0]).path)} alt="" /></Show>
+        <div><h1 class="md-h1">{shownName()}</h1>{byline()}</div>
+        <Show when={!isNarrow() && slicerTarget()}>{target => <SlicerButtons plain target={target()} />}</Show>
+      </div>
+      {tabs(translate('dsgn_overview'))}
+      {note()}
+      <Show when={activeTab() === 'gcode'} fallback={<div class="md-design-sharing">{designSharePanel(designShareTabDeps)}</div>}>
+        <div class="md-design-numbers">{printSettings()}{designVersions(designFilesTabDeps)}</div>
+      </Show>
+    </>
+  )
+
   return (
-    <div style={{ 'min-height': '100vh', background: 'var(--bg)', 'padding-bottom': isEditing() ? '0' : '70px' }}>
-      <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-
-      <Show when={!isEditing()}>{designBreadcrumb(designBreadcrumbDeps)}</Show>
-
-      {designSyncBanner(designSyncBannerDeps)}
-
+    <main class="md-design" classList={{ editing: isEditing(), sub: activeTab() !== 'details' }}>
       <Show when={isLoading()} fallback={
         <Show when={design()} fallback={
-          /* Nothing loaded: the error box lived inside the content, so a design
-             the server refused left the page blank apart from the breadcrumb -
-             no reason, and nothing to do about it. */
-          <div style={{ padding: '80px 36px', 'max-width': '620px', margin: '0 auto', 'text-align': 'center' }}>
-            <div style={{ 'font-size': '44px', 'margin-bottom': '16px', opacity: '0.35' }}>🔒</div>
-            <div style={{ ...sansFont, 'font-size': '18px', 'font-weight': '700', color: 'var(--text)', 'margin-bottom': '8px' }}>
-              {translate('design_unavailable_title')}
-            </div>
-            <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--muted)', 'line-height': '1.6', 'margin-bottom': '22px' }}>
-              {errorMessage() || translate('design_unavailable_hint')}
-            </div>
-            <button onClick={props.onBack}
-              style={{ padding: '10px 22px', background: 'var(--accent)', border: 'none', 'border-radius': '10px', color: '#fff', ...sansFont, 'font-size': '14px', 'font-weight': '600', cursor: 'pointer' }}>
-              {translate('btn_back')}
-            </button>
+          /* Nothing loaded: say why, and offer the way back. */
+          <div class="md-empty">
+            <Icon name="alert" size={32} />
+            <h1 class="md-h2">{translate('design_unavailable_title')}</h1>
+            <p>{errorMessage() || translate('design_unavailable_hint')}</p>
+            <button class="md-btn primary" onClick={props.onBack}>{translate('btn_back')}</button>
           </div>
         }>
           {/* Editing takes the whole page. The form used to sit below the detail
               view, which meant reading one layout while typing into another, with
               the tabs underneath showing what was not being edited. */}
           <Show when={isEditing() && !props.isReadOnly} fallback={
-          <div style={{ padding: `32px ${PAGE_X}`, 'max-width': '1500px', margin: '0 auto' }}>
-            <ErrorBox message={errorMessage()} />
-
-            {/* - Main 2-column layout - */}
-            <div class="stlv-detail-grid" style={{ display: 'grid', 'grid-template-columns': '420px 1fr', gap: '32px', 'margin-bottom': '32px' }}>
-
-              {/* -- LEFT: Image gallery -- */}
-              <div>
-                {/* Main image */}
-                <div style={{ 'border-radius': '18px', overflow: 'hidden', height: '400px', background: currentImageUrl() ? 'var(--bg2)' : GRADIENT_FALLBACK, position: 'relative', border: '1px solid var(--border)' }}>
-                  <Show when={currentImageUrl()} fallback={
-                    <div style={{ display: 'flex', 'align-items': 'center', 'justify-content': 'center', height: '100%', 'font-size': '72px', opacity: '0.2' }}>🖨️</div>
-                  }>
-                    <img src={currentImageUrl()!} alt={design()!.name} style={{ width: '100%', height: '100%', 'object-fit': 'cover' }}
-                      onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
-                  </Show>
-
-                  {/* Left/right navigation arrows */}
-                  <Show when={galleryImages().length > 1}>
-                    <button
-                      onClick={e => { e.stopPropagation(); setActiveImageIndex(i => (i - 1 + galleryImages().length) % galleryImages().length) }}
-                      style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', background: 'rgba(0,0,0,0.6)', border: '1px solid rgba(255,255,255,0.25)', 'border-radius': '50%', width: '38px', height: '38px', display: 'flex', 'align-items': 'center', 'justify-content': 'center', cursor: 'pointer', 'z-index': '5', 'backdrop-filter': 'blur(4px)' }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.8"><polyline points="15 18 9 12 15 6"/></svg>
-                    </button>
-                    <button
-                      onClick={e => { e.stopPropagation(); setActiveImageIndex(i => (i + 1) % galleryImages().length) }}
-                      style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', background: 'rgba(0,0,0,0.6)', border: '1px solid rgba(255,255,255,0.25)', 'border-radius': '50%', width: '38px', height: '38px', display: 'flex', 'align-items': 'center', 'justify-content': 'center', cursor: 'pointer', 'z-index': '5', 'backdrop-filter': 'blur(4px)' }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.8"><polyline points="9 18 15 12 9 6"/></svg>
-                    </button>
-                  </Show>
-
-                  {/* 3D view overlay button */}
-                  <Show when={firstPreviewEntry() && currentVersion()}>
-                    <button
-                      onClick={() => {
-                        const cv = currentVersion()!
-                        const entry = firstPreviewEntry()!
-                        setStlViewUrl(api.entryUrl(props.designId, cv.id, entry.id))
-                        setStlViewName(entry.filename)
-                        setStlViewFilename(entry.filename)
-                        setStlViewVersionId(cv.id)
-                      }}
-                      style={{ position: 'absolute', bottom: '14px', left: '14px', background: 'rgba(0,0,0,0.65)', border: '1px solid rgba(255,255,255,0.2)', 'border-radius': '10px', padding: '7px 14px', color: '#fff', 'font-size': '13px', cursor: 'pointer', ...monoFont, display: 'flex', 'align-items': 'center', gap: '7px', 'font-weight': '500', 'backdrop-filter': 'blur(4px)' }}>
-                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2">
-                        <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
-                      </svg>
-                      {translate('btn_view_3d')}
-                    </button>
-                  </Show>
-
-                </div>
-
-                {/* Thumbnail strip */}
-                <Show when={galleryImages().length > 1}>
-                  <div style={{ display: 'flex', gap: '9px', 'margin-top': '11px', 'overflow-x': 'auto', 'padding-bottom': '4px' }}>
-                    <For each={galleryImages()}>{(img, index) => (
-                      <div onClick={() => setActiveImageIndex(index())}
-                        style={{ width: '80px', height: '80px', 'flex-shrink': '0', 'border-radius': '10px', overflow: 'hidden', cursor: 'pointer', border: activeImageIndex() === index() ? '2px solid var(--accent)' : '2px solid var(--border)', 'transition': 'border 0.15s', position: 'relative' }}>
-                        <img src={api.coverUrl(img.path)} alt="" style={{ width: '100%', height: '100%', 'object-fit': 'cover' }} />
-                        {/* Which one is the cover. Choosing another happens on
-                            the edit screen, so there is no button here. */}
-                        <Show when={'id' in img && (img as any).id > 0 && effectiveCoverId() === (img as any).id}>
-                          <div title={translate('label_cover')}
-                            style={{ position: 'absolute', top: '3px', left: '3px', background: 'var(--accent)', 'border-radius': '4px', color: '#fff', width: '20px', height: '20px', display: 'flex', 'align-items': 'center', 'justify-content': 'center' }}>
-                            <svg width="12" height="12" viewBox="0 0 24 24" fill="#fff" stroke="#fff" stroke-width="1"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-                          </div>
-                        </Show>
-                      </div>
-                    )}</For>
-                  </div>
-                </Show>
-
-                {/* Slicer buttons */}
-                <Show when={slicerEntries()}>
-                  <div style={{ 'margin-top': '18px' }}>
-                    <div style={{ ...monoFont, 'font-size': '11px', color: 'var(--muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.08em', 'margin-bottom': '9px' }}>{translate('btn_open_slicer')}</div>
-                    <SlicerButtons designId={props.designId} fileVersionId={slicerEntries()!.fileVersionId} entries={slicerEntries()!.entries} />
-                  </div>
-                </Show>
-
-                {/* Translation notice + original/translation toggle */}
-                <Show when={isTranslated()}>
-                  <div style={{ display: 'flex', 'align-items': 'center', gap: '9px', 'margin-top': '32px', 'flex-wrap': 'wrap' }}>
-                    <span style={{ ...monoFont, 'font-size': '10px', 'font-weight': '700', color: '#fff', background: 'var(--accent)', border: 'none', 'border-radius': '6px', padding: '3px 8px', display: 'inline-flex', 'align-items': 'center', gap: '5px' }}>
-                      <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
-                      {translate(showOriginal() ? 'design_showing_original' : 'design_translated_badge')}
-                    </span>
-                    <button onClick={() => setShowOriginal(o => !o)}
-                      style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', ...sansFont, 'font-size': '12px', 'text-decoration': 'underline', padding: '0' }}>
-                      {translate(showOriginal() ? 'design_show_translation' : 'design_show_original')}
-                    </button>
-                  </div>
-                </Show>
-              </div>
-
-              {/* -- RIGHT: Metadata panel -- */}
-              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '22px' }}>
-
-                {/* Name + platform */}
-                <div>
-                  <h1 style={{ ...sansFont, 'font-size': '28px', 'font-weight': '700', color: 'var(--text)', 'line-height': '1.2', margin: '0 0 10px' }}>
-                    {shownName()}
-                  </h1>
-                  <div style={{ display: 'flex', gap: '9px', 'align-items': 'center', 'flex-wrap': 'wrap' }}>
-                    <Show when={design()!.source_platform}>
-                      <span style={{ ...monoFont, 'font-size': '11px', 'font-weight': '700', color: '#fff', background: PLATFORM_COLORS[design()!.source_platform!] || 'rgba(0,0,0,0.45)', padding: '4px 10px', 'border-radius': '8px' }}>
-                        {platformLabel(design()!.source_platform!, translate)}
-                      </span>
-                    </Show>
-                    <Show when={shownAuthor()}>
-                      <span style={{ ...sansFont, 'font-size': '13px', color: 'var(--muted)' }}>{translate('card_by')} {shownAuthor()}</span>
-                    </Show>
-                  </div>
-                </div>
-
-                {/* Rating */}
-                <div>
-                  <div style={labelStyle}>{translate('field_rating')}</div>
-                  <StarRating
-                    value={design()!.rating || 0}
-                    onChange={!props.isReadOnly ? async (rating) => { setDesign(d => d ? { ...d, rating } : d); setEditForm(f => ({ ...f, rating })); try { await api.updateDesign(props.designId, { rating }) } catch {} } : undefined}
-                  />
-                </div>
-
-                {/* Metadata grid */}
-                <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '12px' }}>
-                  {([
-                    { label: translate('field_category'),     value: design()!.category },
-                    { label: translate('field_license'),      value: design()!.license },
-                    { label: translate('label_print_time'),   value: design()!.print_time_minutes ? formatPrintTime(design()!.print_time_minutes!) : null },
-                    { label: translate('tab_files'),          value: design()!.file_count ? translate('label_files_in_version').replace('{count}', String(design()!.file_count!)) : null },
-                    { label: translate('label_size'),         value: design()!.size_bytes ? formatBytes(design()!.size_bytes!) : null },
-                    { label: translate('label_version'),      value: currentVersion()?.version ? `v${currentVersion()!.version}` : null },
-                    { label: translate('label_updated'),      value: design()!.updated_at ? formatDateTime(design()!.updated_at!, lang()) : null },
-                  ] as const).filter(item => item.value).map(item => (
-                    <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '11px', padding: '11px 15px' }}>
-                      <div style={{ ...monoFont, 'font-size': '10px', color: 'var(--muted)', 'margin-bottom': '5px', 'text-transform': 'uppercase', 'letter-spacing': '0.05em' }}>{item.label}</div>
-                      <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'font-weight': '500' }}>{item.value}</div>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Collections - read-only display only. Edit via the edit form. */}
-                <div>
-                  <div style={labelStyle}>{translate('collection_title')}</div>
-                  <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '7px' }}>
-                    <Show when={designCollectionIds().length === 0}>
-                      <span style={{ 'font-size': '13px', color: 'var(--muted)', 'font-style': 'italic' }}>{translate('label_not_in_collection')}</span>
-                    </Show>
-                    <For each={props.allCollections.filter(c => designCollectionIds().includes(c.id))}>{col => (
-                      <button onClick={() => props.onOpenCollection?.(col.id)}
-                        style={{ 'font-size': '12px', padding: '4px 11px', 'border-radius': '7px', background: 'rgba(69,123,157,0.15)', color: 'var(--accent-light)', ...sansFont, 'font-weight': '600', display: 'flex', 'align-items': 'center', gap: '5px', border: 'none', cursor: props.onOpenCollection ? 'pointer' : 'default' }}>
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-                        {col.name}
-                      </button>
-                    )}</For>
-                    {/* A collection the design is in but that is hidden: show a
-                        neutral placeholder instead of its name, so the design
-                        still reads as "in a collection" without revealing which. */}
-                    <For each={selectedCollections().filter(c => c.is_hidden)}>{() => (
-                      <span style={{ 'font-size': '12px', padding: '4px 11px', 'border-radius': '7px', background: 'var(--bg3)', color: 'var(--muted)', ...sansFont, 'font-weight': '600', 'font-style': 'italic', display: 'flex', 'align-items': 'center', gap: '5px' }}>
-                        <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-                        {translate('col_hidden_placeholder')}
-                      </span>
-                    )}</For>
-                  </div>
-                </div>
-
-                {/* Source URL */}
-                <Show when={design()!.source_url}>
-                  <div>
-                    <div style={labelStyle}>{translate('label_source')}</div>
-                    <a href={design()!.source_url} target="_blank" rel="noopener"
-                      style={{ ...monoFont, 'font-size': '12px', color: 'var(--accent-light)', 'word-break': 'break-all', 'text-decoration': 'none' }}>
-                      {design()!.source_url}
-                    </a>
-                  </div>
-                </Show>
-
-                {/* Tags (read-only display when not editing) */}
-                <div>
-                  <div style={labelStyle}>{translate('label_tags')}</div>
-                  <div style={{ display: 'flex', 'flex-wrap': 'wrap', gap: '7px' }}>
-                    <Show when={(!design()?.tags || design()!.tags!.length === 0)}>
-                      <span style={{ 'font-size': '13px', color: 'var(--muted)', 'font-style': 'italic' }}>{translate('label_no_tags')}</span>
-                    </Show>
-                    <For each={design()!.tags || []}>{tag => (
-                      <span style={{ 'font-size': '12px', padding: '4px 11px', 'border-radius': '7px', background: tag.color + '33', color: tag.color, ...sansFont, 'font-weight': '600' }}>
-                        {tag.name}
-                      </span>
-                    )}</For>
-                  </div>
-                </div>
-                {/* Fields of the reader's own, at the end of the panel. Hidden when
-                    none has a value, so a design without them looks as before. */}
-                <Show when={customFields().some(field => field.present)}>
-                  <div style={{ 'border-top': '1px solid var(--border)', 'padding-top': '16px' }}>
-                    <div style={{ ...monoFont, 'font-size': '11px', color: 'var(--muted)', 'text-transform': 'uppercase', 'letter-spacing': '0.08em', 'margin-bottom': '12px' }}>
-                      {translate('section_custom_fields')}
-                    </div>
-                    <div style={{ display: 'grid', 'grid-template-columns': '1fr 1fr', gap: '12px' }}>
-                      <For each={customFields().filter(field => field.present)}>{field => (
-                        <div style={{ 'grid-column': (field.value ?? '').length > 28 ? '1 / -1' : 'auto' }}>
-                          <div style={labelStyle}>{field.name}</div>
-                          <div style={{ ...sansFont, 'font-size': '13px', color: 'var(--text2)', 'word-break': 'break-word' }}>
-                            {field.field_type === 'boolean'
-                              ? translate(field.value === '1' || field.value === 'true' ? 'label_yes' : 'label_no')
-                              : field.field_type === 'multiselect'
-                                ? (parseChoices(field.value).join(', ') || '-')
-                                : (field.value || '-')}
-                          </div>
-                        </div>
-                      )}</For>
-                    </div>
-                  </div>
-                </Show>
-
-              </div>
-            </div>
-
-            {/* A note is written to be seen again; behind a tab it was not. */}
-            <Show when={design()?.notes?.trim()}>
-              <div onClick={() => setActiveTab('notes')}
-                style={{ display: 'flex', gap: '11px', 'align-items': 'flex-start', padding: '13px 16px', 'margin-bottom': '20px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-left': '3px solid var(--accent)', 'border-radius': '10px', cursor: 'pointer' }}>
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--muted)" stroke-width="2"
-                  stroke-linecap="round" stroke-linejoin="round" style={{ 'flex-shrink': '0', 'margin-top': '2px' }}>
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                  <polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/>
-                  <line x1="8" y1="17" x2="13" y2="17"/>
-                </svg>
-                <div style={{ 'min-width': '0' }}>
-                  <div style={{ ...sansFont, 'font-size': '11px', 'font-weight': '700', color: 'var(--muted)', 'letter-spacing': '0.04em', 'text-transform': 'uppercase', 'margin-bottom': '3px' }}>
-                    {translate('tab_notes')}
-                  </div>
-                  <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'line-height': '1.6', 'white-space': 'pre-wrap', display: '-webkit-box', '-webkit-line-clamp': '3', '-webkit-box-orient': 'vertical', overflow: 'hidden' }}>
-                    {design()!.notes}
-                  </div>
-                </div>
-              </div>
-            </Show>
-
-            {/* - Tab bar - */}
-            <div style={{ display: 'flex', 'border-bottom': '1px solid var(--border)', 'margin-bottom': '26px' }}>
-              {(['details', 'files', ...(currentPrintEntries().length ? ['gcode'] : []), 'notes', 'share'] as ('details' | 'files' | 'gcode' | 'notes' | 'share')[]).map(tab => (
-                <button onClick={() => setActiveTab(tab)}
-                  style={{ padding: '11px 22px', background: 'none', border: 'none', 'border-bottom': activeTab() === tab ? '2px solid var(--accent)' : '2px solid transparent', color: activeTab() === tab ? 'var(--accent-light)' : 'var(--muted)', ...sansFont, 'font-size': '14px', 'font-weight': activeTab() === tab ? '600' : '400', cursor: 'pointer' }}>
-                  {tab === 'details' ? translate('tab_details')
-                    : tab === 'files' ? `${translate('tab_files')} (${(() => {
-        const cur = fileVersions().find(v => v.is_current) || fileVersions()[0]
-        return cur?.entries?.length ?? cur?.file_count ?? fileVersions().length
-      })()})`
-                    : tab === 'gcode' ? translate('label_print_settings')
-                    : tab === 'notes' ? translate('tab_notes')
-                    : translate('tab_share')}
-                </button>
-              ))}
-            </div>
-
-            {/* - Details tab - */}
-            <Show when={activeTab() === 'details'}>
-              <Show when={shownDescription()} fallback={
-                <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--muted)', 'font-style': 'italic' }}>{translate('label_no_description')}</div>
-              }>
-                <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', 'border-radius': '14px', padding: '22px' }}>
-                  <div style={labelStyle}>{translate('field_description')}</div>
-                  <style>{descriptionCss}</style>
-                  <div class="design-description" style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'line-height': '1.75', 'margin-top': '9px', 'overflow': 'hidden' }}
-                    ref={descriptionElement => createEffect(() => descriptionElement.replaceChildren(descriptionFragment()))} />
-                </div>
-              </Show>
-            </Show>
-
-            {designFilesTab(designFilesTabDeps)}
-
-            {/* - Print settings tab - one section per sliced file of the current version - */}
-            <Show when={activeTab() === 'gcode'}>
-              <div style={{ display: 'flex', 'flex-direction': 'column', gap: '18px' }}>
-                <For each={currentPrintEntries()}>
-                  {entry => {
-                    const meta = entry.gcode_meta!
-                    return (
-                      <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', 'border-radius': '16px', padding: '22px' }}>
-                        {/* The filename heads every section, a single one included: without
-                            it the values float free and nothing says which file they
-                            belong to. */}
-                        <div>
-                          <div style={{ display: 'flex', 'align-items': 'center', gap: '8px', 'margin-bottom': '16px', 'padding-bottom': '14px', 'border-bottom': '1px solid var(--border)' }}>
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
-                            <span style={{ ...monoFont, 'font-size': '13px', 'font-weight': '600', color: 'var(--text2)', 'word-break': 'break-all' }}>{entry.filename}</span>
-                          </div>
-                        </div>
-                        <div style={{ display: 'grid', 'grid-template-columns': 'repeat(auto-fill, minmax(190px, 1fr))', gap: '12px' }}>
-                          {printFields(meta).filter(item => item.value).map(item => (
-                            <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '11px', padding: '11px 15px' }}>
-                              <div style={{ ...monoFont, 'font-size': '10px', color: 'var(--muted)', 'margin-bottom': '5px', 'text-transform': 'uppercase', 'letter-spacing': '0.05em' }}>{item.label}</div>
-                              <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'font-weight': '500' }}>{item.value}</div>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )
-                  }}
-                </For>
-              </div>
-            </Show>
-
-            {/* - Notes tab - */}
-            <Show when={activeTab() === 'notes'}>
-              <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', 'border-radius': '16px', padding: '22px' }}>
-                <Show when={!props.isReadOnly} fallback={
-                  <p style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'line-height': '1.7' }}>{design()!.notes || translate('notes_no_notes')}</p>
-                }>
-                  <textarea rows={10} value={editForm().notes} onInput={e => setEditForm(f => ({...f, notes: e.currentTarget.value}))}
-                    placeholder={translate('notes_placeholder')}
-                    style={{...inputStyle, resize: 'vertical', 'min-height': '220px', 'line-height': '1.65'}} />
-                  <div style={{ 'margin-top': '13px', display: 'flex', 'justify-content': 'flex-end' }}>
-                    {/* Updates the loaded design in place instead of calling loadDesign():
-                        that one flips isLoading and refetches everything, which threw the
-                        whole detail view away to apply a field we just sent ourselves. */}
-                    <button onClick={async () => {
-                      const notes = editForm().notes
-                      await api.updateDesign(props.designId, { notes })
-                      setDesign(current => (current ? { ...current, notes } : current))
-                      props.showToast(translate('toast_design_saved'))
-                    }}
-                      style={{ padding: '9px 22px', background: 'var(--accent)', border: 'none', 'border-radius': '10px', color: '#fff', ...sansFont, 'font-size': '14px', 'font-weight': '700', cursor: 'pointer' }}>
-                      {translate('btn_save_notes')}
-                    </button>
-                  </div>
-                </Show>
-              </div>
-            </Show>
-
-            {designShareTab(designShareTabDeps)}
-          </div>
+            <>
+              <Show when={isNarrow()}>{bar()}</Show>
+              <Show when={!confirmDelete()}><ErrorBox message={errorMessage()} /></Show>
+              <Show when={activeTab() === 'details'} fallback={subpage()}>{overview()}</Show>
+            </>
           }>
             {designEditScreen(designEditScreenDeps)}
           </Show>
         </Show>
       }>
-        {/* Loading spinner */}
-        <div style={{ display: 'flex', 'justify-content': 'center', 'margin-top': '90px' }}>
-          <div style={{ width: '36px', height: '36px', border: '3px solid var(--border)', 'border-top': '3px solid var(--accent)', 'border-radius': '50%', 'animation': 'spin 0.8s linear infinite' }} />
-        </div>
+        <div class="md-design-wait" role="status" aria-label={translate('label_loading')}><div class="md-spinner" /></div>
       </Show>
 
-      {/* 3D Viewer */}
-      <Show when={stlViewUrl()}>
-        <StlViewerModal url={stlViewUrl()!} filename={stlViewFilename()} designName={stlViewName()} zUp={stlViewZUp()}
+      {/* 3D viewer. Keyed: another file means another model, so it starts over. */}
+      <Show when={stlViewUrl()} keyed>{url => (
+        <StlViewerModal url={url} filename={stlViewFilename()} designName={stlViewName()} zUp={stlViewZUp()}
+          title={design() ? shownName() : undefined} files={viewerFiles()}
+          headerAction={() => <Show when={slicerTarget()}>{target => <SlicerButtons plain target={target()} />}</Show>}
           compareUrl={compareUrl() ?? undefined} compareLabel={compareLabel()} baseLabel={baseLabel()}
-          onSaveFiles={async (files) => {
-            // Lands in the version the viewer was opened from. The request has to
-            // throw on failure: that is the only way the viewer learns of it.
-            const versionId = stlViewVersionId()
-            if (!versionId) throw new Error('no version')
-
-            // Collisions are resolved here rather than in the viewer, because this
-            // is the side that knows what the version already holds. A second run
-            // of the split tool produces the same names as the first, and the
-            // server rejects the whole batch on the first duplicate - so the parts
-            // get the next free name instead of an error the user cannot act on.
-            const taken = new Set(
-              (fileVersions().find(version => version.id === versionId)?.entries ?? [])
-                .map(entry => entry.filename.toLowerCase()),
-            )
-            const freeName = (filename: string) => {
-              if (!taken.has(filename.toLowerCase())) { taken.add(filename.toLowerCase()); return filename }
-              const dot = filename.lastIndexOf('.')
-              const stem = dot > 0 ? filename.slice(0, dot) : filename
-              const extension = dot > 0 ? filename.slice(dot) : ''
-              for (let suffix = 2; ; suffix++) {
-                const candidate = `${stem}-${suffix}${extension}`
-                if (!taken.has(candidate.toLowerCase())) { taken.add(candidate.toLowerCase()); return candidate }
-              }
-            }
-
-            const formData = new FormData()
-            for (const file of files) formData.append('file', new File([file], freeName(file.name), { type: file.type }))
-            await api.addEntries(props.designId, versionId, formData)
-            props.showToast(translate('toast_file_uploaded'))
-            loadFiles()
-          }}
-          onSaveImage={async (blob) => {
-            const n = await uploadDesignImage([new File([blob], `${(stlViewName() || 'modell').replace(/[^\w.-]+/g, '_')}-foto.png`, { type: 'image/png' })])
-            // The upload helper swallows errors itself (toast); without re-raising, the viewer would
-            // acknowledge a failure as "added".
-            if (n === 0) throw new Error('upload failed')
-          }}
+          onSaveFiles={props.isReadOnly ? undefined : files => saveViewerFiles(stlViewVersionId(), files)}
+          onSaveImage={props.isReadOnly ? undefined : blob => saveViewerImage(stlViewName(), blob)}
           onClose={() => {
-          setStlViewUrl(null)
-          setCompareUrl(null)
-          // Drop a ?viewer= deep link so a reload doesn't reopen the viewer
-          if (new URLSearchParams(window.location.search).has('viewer')) {
-            history.replaceState(null, '', `${window.location.pathname}?design=${props.designId}`)
-          }
-        }} />
+            setStlViewUrl(null)
+            setCompareUrl(null)
+            // Drop a ?viewer= deep link so a reload doesn't reopen the viewer
+            if (new URLSearchParams(window.location.search).has('viewer')) {
+              history.replaceState(null, '', `${window.location.pathname}?design=${props.designId}`)
+            }
+          }} />
+      )}</Show>
+
+      <Show when={shareDialogOpen()}>
+        <Dialog title={translate('dsgn_share_design')} width={560} onClose={() => setShareDialogOpen(false)}>{designSharePanel(designShareTabDeps)}</Dialog>
       </Show>
 
-      {/* Design delete confirmation modal */}
       <Show when={confirmDelete()}>
-        <div style={{ position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.65)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': '600', 'backdrop-filter': 'blur(5px)' }}
-          onClick={() => setConfirmDelete(false)}>
-          <div onClick={e => e.stopPropagation()}
-            style={{ background: 'var(--bg2)', 'border-radius': '18px', padding: '28px 32px', width: '420px', border: '1px solid var(--border)', 'box-shadow': '0 24px 64px rgba(0,0,0,0.5)' }}>
-            <div style={{ ...sansFont, 'font-size': '18px', 'font-weight': '700', color: 'var(--text)', 'margin-bottom': '10px' }}>{translate('btn_delete_design')}</div>
-            <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'margin-bottom': '24px', 'line-height': '1.6' }}
-              innerHTML={translate('confirm_delete_design_body').replace('{name}', design() ? escapeHtml(displayName(design()!, lang(), translateDesigns())) : '')} />
-            <Show when={design()?.source_url}>
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '11px', 'margin': '-12px 0 20px',
-                ...sansFont, 'font-size': '13px', color: 'var(--text2)', 'line-height': '1.5' }}>
-                <ToggleSwitch checked={excludeFromSync()} onChange={setExcludeFromSync} />
-                <span style={{ cursor: 'pointer' }} onClick={() => setExcludeFromSync(!excludeFromSync())}>
-                  {translate('delete_exclude_from_sync')}
-                </span>
-              </div>
-            </Show>
-            <div style={{ display: 'flex', gap: '11px', 'justify-content': 'flex-end' }}>
-              <button onClick={() => setConfirmDelete(false)}
-                style={{ padding: '9px 20px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '10px', color: 'var(--muted)', 'font-size': '14px', cursor: 'pointer', ...sansFont }}>
-                {translate('btn_cancel')}
-              </button>
-              <button onClick={deleteDesign} disabled={isDeleting()}
-                style={{ padding: '9px 20px', background: 'var(--danger-bg)', border: '1px solid var(--danger)', 'border-radius': '10px', color: 'var(--danger)', 'font-size': '14px', 'font-weight': '700', cursor: 'pointer', ...sansFont }}>
-                {isDeleting() ? '…' : translate('btn_confirm_delete')}
-              </button>
-            </div>
+        <Dialog title={translate('dsgn_delete_title')} onClose={() => setConfirmDelete(false)}>
+          <p>{translate('dsgn_delete_body', { name: design() ? displayName(design()!, lang(), translateDesigns()) : '' })}</p>
+          <Show when={design()?.source_url}>
+            <label class="md-check"><input type="checkbox" checked={excludeFromSync()} onChange={event => setExcludeFromSync(event.currentTarget.checked)} />{translate('dsgn_delete_keep_out')}</label>
+          </Show>
+          <ErrorBox message={errorMessage()} />
+          <div class="md-dialog-actions">
+            <button class="md-btn" onClick={() => setConfirmDelete(false)}>{translate('btn_cancel')}</button>
+            <button class="md-btn md-design-destroy" onClick={deleteDesign} disabled={isDeleting()}>{translate('dsgn_delete_now')}</button>
           </div>
-        </div>
+        </Dialog>
       </Show>
 
-      {/* File version delete confirmation modal */}
       <Show when={confirmDeleteFileId() !== null}>
-        <div style={{ position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.65)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': '600', 'backdrop-filter': 'blur(5px)' }}
-          onClick={() => setConfirmDeleteFileId(null)}>
-          <div onClick={e => e.stopPropagation()}
-            style={{ background: 'var(--bg2)', 'border-radius': '18px', padding: '28px 32px', width: '420px', border: '1px solid var(--border)', 'box-shadow': '0 24px 64px rgba(0,0,0,0.5)' }}>
-            <div style={{ ...sansFont, 'font-size': '18px', 'font-weight': '700', color: 'var(--text)', 'margin-bottom': '10px' }}>{translate('delete_file_version_title')}</div>
-            <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'margin-bottom': '24px', 'line-height': '1.6' }}>
-              {translate('delete_file_version_body')}
-            </div>
-            <div style={{ display: 'flex', gap: '11px', 'justify-content': 'flex-end' }}>
-              <button onClick={() => setConfirmDeleteFileId(null)}
-                style={{ padding: '9px 20px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '10px', color: 'var(--muted)', 'font-size': '14px', cursor: 'pointer', ...sansFont }}>
-                {translate('btn_cancel')}
-              </button>
-              <button onClick={async () => {
-                const id = confirmDeleteFileId()
-                if (id !== null) { await api.deleteFile(props.designId, id); setConfirmDeleteFileId(null); loadFiles() }
-              }}
-                style={{ padding: '9px 20px', background: 'var(--danger-bg)', border: '1px solid var(--danger)', 'border-radius': '10px', color: 'var(--danger)', 'font-size': '14px', 'font-weight': '700', cursor: 'pointer', ...sansFont }}>
-                {translate('btn_confirm_delete')}
-              </button>
-            </div>
+        <Dialog title={translate('dsgn_delete_version_title', { version: fileVersions().find(version => version.id === confirmDeleteFileId())?.version ?? '' })} onClose={() => setConfirmDeleteFileId(null)}>
+          <p>{translate('dsgn_delete_version_body')}</p>
+          <div class="md-dialog-actions">
+            <button class="md-btn" onClick={() => setConfirmDeleteFileId(null)}>{translate('btn_cancel')}</button>
+            <button class="md-btn md-design-destroy" onClick={async () => {
+              const id = confirmDeleteFileId()
+              if (id === null) return
+              try { await api.deleteFile(props.designId, id); setConfirmDeleteFileId(null); loadFiles() }
+              catch (failure: unknown) { props.showToast(t(errorKey(failure)), 'error') }
+            }}>{translate('dsgn_delete_version')}</button>
           </div>
-        </div>
+        </Dialog>
       </Show>
 
-      {/* Gallery image delete confirmation modal (staged - applied on Save) */}
-      <Show when={pendingFileEntryDelete()}>
-        {pending => (
-          <div style={{ position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.65)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': '600', 'backdrop-filter': 'blur(5px)' }}
-            onClick={() => setPendingFileEntryDelete(null)}>
-            <div onClick={e => e.stopPropagation()}
-              style={{ background: 'var(--bg2)', 'border-radius': '18px', padding: '28px 32px', width: '420px', border: '1px solid var(--border)', 'box-shadow': '0 24px 64px rgba(0,0,0,0.5)' }}>
-              <div style={{ ...sansFont, 'font-size': '18px', 'font-weight': '700', color: 'var(--text)', 'margin-bottom': '10px' }}>{translate('btn_delete')}</div>
-              <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'margin-bottom': '24px', 'line-height': '1.6', 'word-break': 'break-word' }}>
-                {translate('confirm_delete_file').replace('{name}', pending().entry.filename)}
-              </div>
-              <div style={{ display: 'flex', gap: '11px', 'justify-content': 'flex-end' }}>
-                <button onClick={() => setPendingFileEntryDelete(null)}
-                  style={{ padding: '9px 20px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '10px', color: 'var(--muted)', 'font-size': '14px', cursor: 'pointer', ...sansFont }}>
-                  {translate('btn_cancel')}
-                </button>
-                <button onClick={() => performFileEntryDelete(pending().fileVersionId, pending().entry)}
-                  style={{ padding: '9px 20px', background: 'var(--danger-bg)', border: '1px solid var(--danger)', 'border-radius': '10px', color: 'var(--danger)', 'font-size': '14px', 'font-weight': '700', cursor: 'pointer', ...sansFont }}>
-                  {translate('btn_confirm_delete')}
-                </button>
-              </div>
-            </div>
+      <Show when={pendingFileEntryDelete()}>{pending => (
+        <Dialog title={translate('dsgn_delete_file')} onClose={() => setPendingFileEntryDelete(null)}>
+          <p>{translate('dsgn_delete_file_body', { name: pending().entry.filename })}</p>
+          <div class="md-dialog-actions">
+            <button class="md-btn" onClick={() => setPendingFileEntryDelete(null)}>{translate('btn_cancel')}</button>
+            <button class="md-btn md-design-destroy" onClick={() => performFileEntryDelete(pending().fileVersionId, pending().entry)}>{translate('btn_delete')}</button>
           </div>
-        )}
-      </Show>
+        </Dialog>
+      )}</Show>
 
       <Show when={uploadVersionOpen()}>
         <UploadFilesModal
-          title={translate('label_upload_new_version')}
+          title={translate('dsgn_upload_version_title')}
           withVersionFields
           version={uploadVersion()}
           onVersionInput={setUploadVersion}
@@ -1684,72 +1754,34 @@ export function DesignPage(props: DesignPageProps) {
       </Show>
 
       {/* Naming a folder - a new one, or the one being renamed */}
-      <Show when={folderDialog()}>
-        {dialog => (
-          <div style={{ position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.65)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': '600', 'backdrop-filter': 'blur(5px)' }}
-            onClick={() => setFolderDialog(null)}>
-            <div onClick={e => e.stopPropagation()}
-              style={{ background: 'var(--bg2)', 'border-radius': '18px', padding: '28px 32px', width: '420px', border: '1px solid var(--border)', 'box-shadow': '0 24px 64px rgba(0,0,0,0.5)' }}>
-              <div style={{ ...sansFont, 'font-size': '18px', 'font-weight': '700', color: 'var(--text)', 'margin-bottom': '16px' }}>
-                {translate(dialog().renaming ? 'rename_folder_title' : 'new_folder_title')}
-              </div>
-              <input style={inputStyle} value={folderName()} placeholder={translate('new_folder_placeholder')} autofocus
-                onInput={e => setFolderName(e.currentTarget.value)}
-                onKeyDown={(e: KeyboardEvent) => { if (e.key === 'Enter') saveFolder() }} />
-              <div style={{ display: 'flex', gap: '11px', 'justify-content': 'flex-end', 'margin-top': '22px' }}>
-                <button onClick={() => setFolderDialog(null)}
-                  style={{ padding: '9px 20px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '10px', color: 'var(--muted)', 'font-size': '14px', cursor: 'pointer', ...sansFont }}>
-                  {translate('btn_cancel')}
-                </button>
-                <button onClick={saveFolder} disabled={!folderName().trim()}
-                  style={{ padding: '9px 20px', background: folderName().trim() ? 'var(--accent)' : 'var(--bg4)', border: 'none', 'border-radius': '10px', color: folderName().trim() ? '#fff' : 'var(--muted)', 'font-size': '14px', 'font-weight': '700', cursor: folderName().trim() ? 'pointer' : 'not-allowed', ...sansFont }}>
-                  {translate(dialog().renaming ? 'btn_save' : 'btn_create')}
-                </button>
-              </div>
-            </div>
+      <Show when={folderDialog()}>{dialog => (
+        <Dialog title={translate(dialog().renaming ? 'rename_folder_title' : 'new_folder_title')} onClose={() => setFolderDialog(null)}>
+          <input class="md-input" value={folderName()} placeholder={translate('new_folder_placeholder')} aria-label={translate('new_folder_placeholder')} autofocus
+            onInput={event => setFolderName(event.currentTarget.value)}
+            onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter') saveFolder() }} />
+          <div class="md-dialog-actions">
+            <button class="md-btn" onClick={() => setFolderDialog(null)}>{translate('btn_cancel')}</button>
+            <button class="md-btn primary" onClick={saveFolder} disabled={!folderName().trim()}>{translate(dialog().renaming ? 'btn_save' : 'btn_create')}</button>
           </div>
-        )}
-      </Show>
+        </Dialog>
+      )}</Show>
 
-      {/* Deleting a folder. Two ways out, because both are reasonable and only
-          one of them can be undone - which is to say, neither, so the one that
-          destroys nothing is the default. */}
-      <Show when={folderToDelete()}>
-        {pending => (
-          /* No closing on a click beside it: the three answers differ in what they
-             destroy, and the way out of that question is one of them, not a
-             stray click. */
-          <div style={{ position: 'fixed', inset: '0', background: 'rgba(0,0,0,0.65)', display: 'flex', 'align-items': 'center', 'justify-content': 'center', 'z-index': '600', 'backdrop-filter': 'blur(5px)' }}>
-            <div style={{ background: 'var(--bg2)', 'border-radius': '18px', padding: '28px 32px', width: '720px', 'max-width': '94vw', border: '1px solid var(--border)', 'box-shadow': '0 24px 64px rgba(0,0,0,0.5)' }}>
-              <div style={{ ...sansFont, 'font-size': '18px', 'font-weight': '700', color: 'var(--text)', 'margin-bottom': '10px' }}>
-                {translate('delete_folder_title').replace('{name}', pending().folder)}
-              </div>
-              <div style={{ ...sansFont, 'font-size': '14px', color: 'var(--text2)', 'margin-bottom': '24px', 'line-height': '1.6' }}>
-                <Show when={pending().fileCount > 0} fallback={translate('delete_folder_empty')}>
-                  {translate('delete_folder_body').replace('{count}', String(pending().fileCount))}
-                </Show>
-              </div>
-              <div style={{ display: 'flex', gap: '11px', 'justify-content': 'flex-end', 'flex-wrap': 'wrap' }}>
-                <button onClick={() => setFolderToDelete(null)}
-                  style={{ padding: '9px 20px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '10px', color: 'var(--muted)', 'font-size': '14px', cursor: 'pointer', ...sansFont }}>
-                  {translate('btn_cancel')}
-                </button>
-                <button onClick={() => removeFolder(false)}
-                  style={{ padding: '9px 20px', background: 'var(--accent)', border: 'none', 'border-radius': '10px', color: '#fff', 'font-size': '14px', 'font-weight': '700', cursor: 'pointer', ...sansFont }}>
-                  {pending().fileCount > 0 ? translate('btn_folder_keep_files') : translate('btn_confirm_delete')}
-                </button>
-                <Show when={pending().fileCount > 0}>
-                  <button onClick={() => removeFolder(true)}
-                    style={{ padding: '9px 20px', background: 'var(--danger-bg)', border: '1px solid var(--danger)', 'border-radius': '10px', color: 'var(--danger)', 'font-size': '14px', 'font-weight': '700', cursor: 'pointer', ...sansFont }}>
-                    {translate('btn_folder_delete_files').replace('{count}', String(pending().fileCount))}
-                  </button>
-                </Show>
-              </div>
-            </div>
+      {/* Deleting a folder. Two ways out, because both are reasonable and neither
+          can be undone, so the one that destroys nothing is the default. No closing
+          on a click beside it: the answers differ in what they destroy, and the way
+          out of that question is one of them, not a stray click. */}
+      <Show when={folderToDelete()}>{pending => (
+        <Dialog title={translate('delete_folder_title').replace('{name}', pending().folder)} width={600} onClose={() => setFolderToDelete(null)}>
+          <p>{pending().fileCount > 0 ? translate('delete_folder_body').replace('{count}', String(pending().fileCount)) : translate('delete_folder_empty')}</p>
+          <div class="md-dialog-actions">
+            <button class="md-btn" onClick={() => setFolderToDelete(null)}>{translate('btn_cancel')}</button>
+            <Show when={pending().fileCount > 0}>
+              <button class="md-btn danger" onClick={() => removeFolder(true)}>{translate('btn_folder_delete_files').replace('{count}', String(pending().fileCount))}</button>
+            </Show>
+            <button class="md-btn primary" onClick={() => removeFolder(false)}>{translate(pending().fileCount > 0 ? 'btn_folder_keep_files' : 'btn_delete_folder')}</button>
           </div>
-        )}
-      </Show>
-
-    </div>
+        </Dialog>
+      )}</Show>
+    </main>
   )
 }
