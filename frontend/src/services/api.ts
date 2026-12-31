@@ -1,6 +1,6 @@
 import type {
-  Collection, CustomField, CustomFieldInput, Design, DesignFile, DesignShare, Filters,
-  PlatformAccount, QueueItem, QueueBlock, DesignID, ShareLink, SyncJob, SyncState, Tag,
+  Collection, CustomField, CustomFieldInput, Design, DesignFile, DesignShare, Filters, OwnSso,
+  PlatformAccount, QueueItem, QueueBlock, DesignID, ShareLink, SsoInfo, SsoSettings, SyncJob, SyncState, Tag,
   UrlCheckResult, User, UserShareLink,
 } from '../types'
 
@@ -83,6 +83,10 @@ export const api = {
   totpEnable:  (body: { code: string }) => request('POST', '/auth/totp/enable', body),
   totpDisable: (body: { password: string }) => request('POST', '/auth/totp/disable', body),
   logout:      () => request('POST', '/auth/logout'),
+  /** What the sign-in page offers. Public. */
+  ssoInfo:     () => request<SsoInfo>('GET', '/auth/sso'),
+  /** Where the browser itself goes to sign in; not a call. */
+  ssoLoginUrl: (remember: boolean) => `${BASE}/auth/sso/login${remember ? '?remember=1' : ''}`,
   me:          () => request<User>('GET',  '/auth/me'),
 
   // - Designs --------------------------------
@@ -204,6 +208,9 @@ export const api = {
   createApiKey:        (name: string, expiresInDays: number) => request<any>('POST', '/api-keys', { name, expires_in_days: expiresInDays }),
   revokeApiKey:        (id: number) => request('DELETE', `/api-keys/${id}`),
   changePassword:      (userId: string, data: Record<string, unknown>) => request('POST', `/users/${encodeURIComponent(userId)}/change-password`, data),
+  ownSso:              (userId: string) => request<OwnSso>('GET', `/users/${encodeURIComponent(userId)}/sso`),
+  linkSso:             (userId: string, password: string) => request<{ url: string }>('POST', `/users/${encodeURIComponent(userId)}/sso`, { password }),
+  unlinkSso:           (userId: string) => request('DELETE', `/users/${encodeURIComponent(userId)}/sso`),
   forcePasswordChange: (userId: string, newPassword: string) => request('POST', `/users/${encodeURIComponent(userId)}/force-password`, { new_password: newPassword }),
   getUserStats:        (userId: string) => request('GET', `/users/${encodeURIComponent(userId)}/stats`),
   /** Cooldowns, queue depth and whether any platform account exists - what the sync buttons need. */
@@ -231,6 +238,9 @@ export const api = {
   adminVersion:       () => request('GET', '/admin/version'),
   adminGetSettings:    () => request('GET', '/admin/settings'),
   adminSaveSettings:   (data: Record<string, unknown>) => request('PUT', '/admin/settings', data),
+  adminGetSso:         () => request<SsoSettings>('GET', '/admin/sso'),
+  adminSaveSso:        (data: SsoSettings) => request<SsoSettings>('PUT', '/admin/sso', data),
+  adminTestSso:        (data: SsoSettings) => request<{ ok: boolean; error?: string; detail?: string }>('POST', '/admin/sso/test', data),
   adminGetMail:        () => request('GET', '/admin/mail'),
   adminSaveMail:       (data: Record<string, unknown>) => request('PUT', '/admin/mail', data),
   adminTestMail:       (data: Record<string, unknown>) => request('POST', '/admin/mail/test', data),

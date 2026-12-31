@@ -134,6 +134,42 @@ export interface ShareLink {
   expired?: number
 }
 
+/** What the sign-in page offers. */
+export interface SsoInfo {
+  enabled: boolean
+  name: string
+  /** false when only administrators may still use a password. */
+  password_login: boolean
+}
+
+/** The own account's connection to the single sign-on provider. */
+export interface OwnSso {
+  enabled: boolean
+  name: string
+  linked: boolean
+  email: string
+  linked_at: string
+  /** false for an account that was made by a sign-in. */
+  has_password: boolean
+  can_unlink: boolean
+}
+
+export interface SsoSettings {
+  enabled: boolean
+  name: string
+  issuer: string
+  client_id: string
+  /** "***" when one is stored. */
+  client_secret: string
+  auto_create: boolean
+  link_by_email: boolean
+  admin_group: string
+  group_claim: string
+  password_login: boolean
+  from_environment: boolean
+  redirect_url: string
+}
+
 /** A share link as the account settings list it: with the design it points at. */
 export interface UserShareLink extends ShareLink {
   design_id: DesignID

@@ -5,10 +5,13 @@ go 1.27
 require (
 	github.com/bogdanfinn/fhttp v0.7.5
 	github.com/bogdanfinn/tls-client v1.18.1
+	github.com/coreos/go-oidc/v3 v3.22.0
+	github.com/go-jose/go-jose/v4 v4.1.8
 	github.com/go-rod/rod v0.116.2
 	github.com/go-rod/stealth v0.4.9
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
+	golang.org/x/oauth2 v0.38.0
 	modernc.org/sqlite v1.64.0
 )
 

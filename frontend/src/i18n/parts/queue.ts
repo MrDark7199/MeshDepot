@@ -122,6 +122,9 @@ export const en = {
   signin_code_label: 'Six-digit code',
   signin_code_submit: 'Continue',
   signin_code_busy: 'Checking…',
+  signin_or: 'or',
+  signin_sso: 'Sign in with {name}',
+  signin_admin_password: 'Administrators: sign in with a password',
   signin_back: 'Back',
 
   // - Public share page -
@@ -252,6 +255,9 @@ export const de: typeof en = {
   signin_code_label: 'Sechsstelliger Code',
   signin_code_submit: 'Weiter',
   signin_code_busy: 'Wird geprüft…',
+  signin_or: 'oder',
+  signin_sso: 'Mit {name} anmelden',
+  signin_admin_password: 'Für Admins: mit Passwort anmelden',
   signin_back: 'Zurück',
 
   pub_badge: 'Geteilter Link',

@@ -12,6 +12,7 @@ import (
 	"meshdepot/internal/crypto"
 	"meshdepot/internal/health"
 	"meshdepot/internal/platforms"
+	"meshdepot/internal/sso"
 	"meshdepot/internal/storage"
 	"meshdepot/internal/version"
 )
@@ -27,6 +28,7 @@ type Server struct {
 	// registry to the workers and the scheduler; one nobody feeds makes AdminHealth
 	// report the loops as not running, which is the truth.
 	Health *health.Registry
+	SSO    *sso.Service
 	// Releases tells admins about a newer version. nil leaves the check out, as
 	// tests and the harness do.
 	Releases       *version.Checker
@@ -37,7 +39,12 @@ type Server struct {
 }
 
 func New(db *sql.DB, authService *auth.Auth, cryptoHelper *crypto.Crypto, configuration config.Config, registry platforms.Registry, dependencies platforms.Deps) *Server {
-	return &Server{DB: db, Auth: authService, Crypto: cryptoHelper, Cfg: configuration, Registry: registry, Deps: dependencies, Health: health.New(), downloadTokens: newDLTokenStore()}
+	ssoService := sso.New(db, cryptoHelper, configuration.OIDC)
+	authService.PasswordLoginAllowed = func() bool {
+		settings, failure := ssoService.Load()
+		return failure == nil && settings.PasswordLoginAllowed()
+	}
+	return &Server{DB: db, Auth: authService, Crypto: cryptoHelper, Cfg: configuration, Registry: registry, Deps: dependencies, Health: health.New(), SSO: ssoService, downloadTokens: newDLTokenStore()}
 }
 
 func userID(request *http.Request) int {
