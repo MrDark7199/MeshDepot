@@ -42,14 +42,14 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /meshdepot ./cmd/app
 # Both stay at 1.44.0 for now: the bundled Firefox behaves differently from 1.45
 # on. Check the downloads before raising it.
 FROM mcr.microsoft.com/playwright:v1.44.0-jammy@sha256:55004c458c8daa98e219628ac622c8382fb5da6c5f99279916dcbe5c404451c0
-# gosu: as root the entrypoint fixes up permissions on /data, then starts both
+# meshdepot: as root the entrypoint fixes up permissions on /data, then starts both
 # the app and the resolver as an unprivileged user. The process parses foreign
 # HTML in six scrapers and launches Chromium with --no-sandbox - that must not
 # run as root.
 # DEBIAN_FRONTEND per RUN, not as an ENV: without it tzdata opens an interactive
 # region prompt and the build hangs forever.
 RUN DEBIAN_FRONTEND=noninteractive apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tor gosu ca-certificates tzdata \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tor ca-certificates tzdata \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd -g 10001 -r meshdepot \
  && useradd -u 10001 -r -g meshdepot -m -d /home/meshdepot meshdepot \
