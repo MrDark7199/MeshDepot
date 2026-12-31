@@ -9,8 +9,9 @@ const STYLE_ELEMENT_ID = 'meshdepot-custom-css'
  * the setting looked kept and behaved as if it were not. It now comes with the
  * session user, so the same call runs on login and on every page load.
  *
- * Note for anyone writing one: the theme variables are set as inline styles on
- * <html>, and a stylesheet rule only wins over those with !important.
+ * Note for anyone writing one: the theme variables have no weight of their own, so
+ * a plain :root { --accent: ... } wins. Only an accent picked in the appearance
+ * settings sits inline on <html> and takes !important to beat.
  */
 export function applyCustomCss(css: string) {
   let element = document.getElementById(STYLE_ELEMENT_ID) as HTMLStyleElement | null

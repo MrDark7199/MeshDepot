@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.svg" width="120" alt="">
+
 # MeshDepot
 
 **Your 3D-print library, on your own server.**
@@ -34,15 +36,13 @@ sync involved.
 - **Share** with another user, or hand out a link that needs no account and expires when you say
 - **Several users**, each with their own library, platform accounts and storage quota
 - **Notifications** in the app and by e-mail, per event and per user
-- **Yours to shape** - light or dark, an accent colour, your own CSS, English or German
+- **Yours to shape** - four themes in light, dark, Tokyo Night Glass and Tokyo Sunny Glass, an accent
+  colour, your own CSS, English or German
 - **Runs on your server** - one container, SQLite, no cloud and no account anywhere
 
 ---
 
-<!-- Screenshots go in docs/images/. Every image below is a placeholder: drop the file
-     in with the name shown and it appears here. -->
-
-![The library](docs/images/general.png)
+![The library](docs/images/general.jpg)
 
 ---
 
@@ -67,7 +67,7 @@ dig through folders.
 Paste a link, and the design lands in your library - files, cover, gallery, description, tags and
 author. Nothing to unzip, nothing to rename.
 
-![Adding a design](docs/images/import.png)
+![Adding a design](docs/images/import.jpg)
 
 Four platforms are supported.
 
@@ -93,12 +93,19 @@ or a 2FA code for those sites - which is also the way in for accounts whose logi
 automated at all. Works on MakerWorld, Printables, Thingiverse and MyMiniFactory; see
 [browser-extension/README.md](browser-extension/README.md) for how to load and configure it.
 
+### Everything about a design on one page
+
+Pictures, files, print time, filament, your rating and your own notes sit next to each other, and
+the slicer is one click away.
+
+![A design](docs/images/design.jpg)
+
 ### Look at the model before you print it
 
 STL, OBJ and 3MF open in the browser. So do sliced files: **G-code** and the **resin formats**,
 which are drawn from their own layer data.
 
-![The 3D viewer](docs/images/viewer.png)
+![The 3D viewer](docs/images/viewer.jpg)
 
 It is more than a preview. **Measure** lets you click two points on the surface and reads out the
 distance in millimetres - enough to check whether that bracket really fits before you spend six
@@ -111,7 +118,7 @@ For a sliced file, MeshDepot also reads out what it was sliced with - layer heig
 filament use, print time, exposure times - and shows it next to the file. You can see how a
 G-code was set up without opening a slicer.
 
-![Print settings](docs/images/print-settings.png)
+![Print settings](docs/images/print-settings.jpg)
 
 When you do want the slicer, one click hands the file to **Bambu Studio, OrcaSlicer or
 PrusaSlicer**.
@@ -122,7 +129,7 @@ Upload a new version of a file and the old one stays. Every version keeps its ow
 identical files are stored only once - a version that changed one part does not cost you a second
 copy of the other twelve.
 
-![Version history](docs/images/versions.png)
+![Version history](docs/images/versions.jpg)
 
 ### Find things again
 
@@ -165,8 +172,27 @@ German**.
 
 ### Make it yours
 
-Dark, light or follow the system. Pick an accent colour. And if that is not enough, write your own
-**CSS** - it is stored with your account and follows you to every browser you log in from.
+Four **themes** decide how the app is laid out, not only what it looks like:
+
+| Theme         | What it does                                                             |
+|---------------|--------------------------------------------------------------------------|
+| **Refined**   | Navigation and filters on top, a click opens the design                  |
+| **Workspace** | Sidebar with collections and filters, a click previews, a double click opens |
+| **Gallery**   | Large pictures and little else                                           |
+| **Ink**       | Thick outlines, bold type, the latest design on top                      |
+
+![The four themes](docs/images/themes.jpg)
+
+Each of them comes in **light, dark, Tokyo Night Glass and Tokyo Sunny Glass**, or follows the
+system between light and dark. MeshDepot asks for both after the first sign-in; the settings change
+them later and add an accent colour. The choice is kept per browser, so the phone can look different
+from the desktop.
+
+And if that is not enough, write your own **CSS** - it is stored with your account and follows you
+to every browser you log in from. The colours are CSS variables, the logo included
+(`--logo-cradle`, `--logo-cube`, `--logo-nozzle`).
+
+![On a phone](docs/images/phone.jpg)
 
 ---
 

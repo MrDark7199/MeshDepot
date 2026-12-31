@@ -1,7 +1,8 @@
-import { ConfirmDialog, inpFlexible, inpNarrow, mono, sans } from './shared'
+import { For, Show, createSignal } from 'solid-js'
+import { Icon } from '../Icon'
 import { useI18n } from '../../i18n/index'
 import { api } from '../../services/api'
-import { For, Show, createSignal } from 'solid-js'
+import { AppliesAtOnce, Cell, ConfirmDialog, Field, Fields, Loading, Notice, Row, Section, Status, Table } from '../../settings/ui'
 import { formatDate } from '../../utils/datetime'
 import { errorKey } from '../../utils/errorMessage'
 
@@ -18,6 +19,9 @@ import { errorKey } from '../../utils/errorMessage'
 export function TabApiKeys(props: { translate: any; showToast: (message: string, variant?: string) => void }) {
   const { lang } = useI18n()
   const [keys, setKeys] = createSignal<any[]>([])
+  const [loaded, setLoaded] = createSignal(false)
+  const [loadError, setLoadError] = createSignal('')
+  const [copied, setCopied] = createSignal(false)
   const [creating, setCreating] = createSignal(false)
   const [freshKey, setFreshKey] = createSignal('')
   const [name, setName] = createSignal('')
@@ -36,7 +40,9 @@ export function TabApiKeys(props: { translate: any; showToast: (message: string,
     try {
       const answer = await api.apiKeys() as any
       setKeys(answer?.data || [])
-    } catch (_) { setKeys([]) }
+      setLoadError('')
+    } catch (failure: unknown) { setLoadError(props.translate(errorKey(failure))) }
+    finally { setLoaded(true) }
   }
   load()
 
@@ -66,85 +72,72 @@ export function TabApiKeys(props: { translate: any; showToast: (message: string,
     }
   }
 
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(freshKey())
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    } catch { window.prompt(props.translate('share_link_copy'), freshKey()) }
+  }
+
+  const expiry = (entry: any) => entry.expires_at ? formatDate(entry.expires_at, lang()) : props.translate('set_never')
+
   return (
-    // Input events are kept inside this tab. The panel around it marks the form
-    // dirty on any input so the modal can warn about unsaved changes, but nothing
-    // here waits to be saved - creating and revoking take effect at once. Without
-    // this, typing a name earned a "you have unsaved changes" on the way out.
-    <div style={{ display: 'flex', 'flex-direction': 'column' }}
-      onInput={event => event.stopPropagation()}
-      onChange={event => event.stopPropagation()}>
-      <div style={{ ...mono, 'font-size': '11px', color: 'var(--muted)', 'margin-bottom': '14px', 'line-height': '1.7' }}>
-        {props.translate('api_keys_hint')}
-      </div>
-
-      <Show when={freshKey()}>
-        <div style={{ background: 'var(--bg3)', border: '1px solid var(--accent)', 'border-radius': '10px', padding: '12px', 'margin-bottom': '12px' }}>
-          <div style={{ ...sans, 'font-size': '12px', color: 'var(--text)', 'margin-bottom': '6px', 'font-weight': '600' }}>
-            {props.translate('api_key_shown_once')}
-          </div>
-          <div style={{ ...mono, 'font-size': '12px', color: 'var(--accent-light)', 'word-break': 'break-all', 'user-select': 'all' }}>
-            {freshKey()}
-          </div>
-          <button onClick={() => setFreshKey('')}
-            style={{ 'margin-top': '8px', background: 'none', border: 'none', ...mono, 'font-size': '11px', color: 'var(--muted)', cursor: 'pointer', padding: '0' }}>
-            {props.translate('api_key_hide')}
-          </button>
-        </div>
-      </Show>
-
-      <For each={keys()}>{entry =>
-        <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', padding: '8px 0', 'border-bottom': '1px solid var(--border)' }}>
-          <div style={{ flex: '1', 'min-width': '0' }}>
-            <div style={{ ...sans, 'font-size': '13px', color: 'var(--text)' }}>{entry.name}</div>
-            <div style={{ ...mono, 'font-size': '11px', color: 'var(--muted)' }}>
-              {entry.prefix}… · {props.translate('api_key_created')}: {formatDate(entry.created_at, lang())}
-              {entry.last_used_at ? ' · ' + props.translate('api_key_last_used') + ': ' + formatDate(entry.last_used_at, lang()) : ' · ' + props.translate('api_key_never_used')}
-            </div>
-            <div style={{ ...mono, 'font-size': '11px', color: entry.expired ? 'var(--danger, #e63946)' : 'var(--muted)' }}>
-              {entry.expires_at
-                ? (entry.expired ? props.translate('api_key_expired') : props.translate('api_key_expires'))
-                  + ': ' + formatDate(entry.expires_at, lang())
-                : props.translate('api_key_no_expiry')}
+    // Creating and revoking take effect at once. Without this, typing a name
+    // earned a "you have unsaved changes" on the way out.
+    <AppliesAtOnce>
+      <Section title={props.translate('set_key_new')} hint={props.translate('set_key_new_hint')}>
+        <Fields columns="minmax(0, 1fr) 160px auto">
+          <Field label={props.translate('api_key_name_placeholder')} value={name()} placeholder={props.translate('api_key_default_name')}
+            onInput={event => setName(event.currentTarget.value)} onKeyDown={event => { if (event.key === 'Enter' && !creating()) create() }} />
+          <Field label={props.translate('set_key_valid')} unit={props.translate('unit_days')} inputmode="numeric" value={lifetime()}
+            placeholder={props.translate('set_never')} onInput={event => setLifetime(event.currentTarget.value)} />
+          <button class="md-btn primary" disabled={creating()} onClick={create}>{props.translate('api_key_create')}</button>
+        </Fields>
+        <p class="md-hint">{props.translate('set_key_days_hint')}</p>
+        <Show when={freshKey()}>
+          <div class="md-fresh-key" role="status">
+            <b>{props.translate('set_key_once')}</b>
+            <div>
+              <code>{freshKey()}</code>
+              <button class="md-btn" onClick={copy}><Icon name={copied() ? 'check' : 'link'} size={16} />{props.translate(copied() ? 'share_link_copied' : 'share_link_copy')}</button>
+              <button class="md-btn quiet" onClick={() => setFreshKey('')}>{props.translate('api_key_hide')}</button>
             </div>
           </div>
-          <button onClick={() => setPendingRevoke(entry)}
-            style={{ 'flex-shrink': '0', padding: '7px 13px', background: 'transparent',
-              border: '1px solid var(--danger, #e63946)', 'border-radius': '8px',
-              color: 'var(--danger, #e63946)', ...sans, 'font-size': '12px', 'font-weight': '600',
-              cursor: 'pointer' }}>
-            {props.translate('api_key_revoke')}
-          </button>
-        </div>
-      }</For>
-
-      <div style={{ display: 'flex', gap: '8px', 'margin-top': '10px', 'align-items': 'center' }}>
-        <input style={inpFlexible} value={name()}
-          onInput={e => setName(e.currentTarget.value)}
-          placeholder={props.translate('api_key_name_placeholder')} />
-        <input style={inpNarrow}
-          value={lifetime()} onInput={e => setLifetime(e.currentTarget.value)}
-          inputmode="numeric" placeholder={props.translate('api_key_days_placeholder')} />
-        <button onClick={create} disabled={creating()}
-          style={{ padding: '9px 14px', 'flex-shrink': '0', background: 'var(--accent)', border: 'none', 'border-radius': '8px', color: '#fff', ...sans, 'font-size': '13px', 'font-weight': '600', cursor: 'pointer', opacity: creating() ? '0.6' : '1' }}>
-          {props.translate('api_key_create')}
-        </button>
-      </div>
-      <div style={{ ...mono, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '6px' }}>
-        {props.translate('api_key_days_hint')}
-      </div>
+        </Show>
+      </Section>
+      <Section wide title={props.translate('set_keys_yours')}>
+        <Show when={loaded()} fallback={<Loading />}>
+          <Show when={!loadError()} fallback={<Notice>{loadError()}</Notice>}>
+          <Show when={keys().length} fallback={<p class="md-settings-none">{props.translate('set_keys_none')}</p>}>
+            <Table columns="minmax(0, 1.5fr) minmax(0, .9fr) minmax(0, .9fr) minmax(0, .9fr) 92px"
+              head={[props.translate('field_name'), props.translate('set_col_created'), props.translate('set_col_expires'), props.translate('set_col_last_used'), '']}>
+              <For each={keys()}>{entry => (
+                <Row>
+                  <Cell><b class="md-clip" title={entry.name}>{entry.name}</b><p class="md-settings-code">{entry.prefix}…</p></Cell>
+                  <Cell label={props.translate('set_col_created')}>{formatDate(entry.created_at, lang())}</Cell>
+                  <Cell label={props.translate('set_col_expires')}>
+                    <Show when={entry.expired} fallback={expiry(entry)}><Status kind="bad">{props.translate('api_key_expired')}, {expiry(entry)}</Status></Show>
+                  </Cell>
+                  <Cell label={props.translate('set_col_last_used')}>{entry.last_used_at ? formatDate(entry.last_used_at, lang()) : props.translate('api_key_never_used')}</Cell>
+                  <Cell actions><button class="md-btn small quiet" onClick={() => setPendingRevoke(entry)}>{props.translate('api_key_revoke')}</button></Cell>
+                </Row>
+              )}</For>
+            </Table>
+          </Show>
+          </Show>
+        </Show>
+      </Section>
 
       <Show when={pendingRevoke()}>
         {entry => (
-          <ConfirmDialog
-            title={props.translate('api_key_revoke_title')}
+          <ConfirmDialog danger title={props.translate('api_key_revoke_title')}
             body={props.translate('api_key_revoke_body').replace('{name}', entry().name)}
             confirmLabel={props.translate('api_key_revoke')}
-            cancelLabel={props.translate('btn_cancel')}
             onCancel={() => setPendingRevoke(null)}
             onConfirm={() => { const id = entry().id; setPendingRevoke(null); revoke(id) }} />
         )}
       </Show>
-    </div>
+    </AppliesAtOnce>
   )
 }

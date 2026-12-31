@@ -1,9 +1,12 @@
-import { browserHandlesClick, gridHref } from '../utils/navlink'
-import { makeTranslateError } from '../utils/authError'
-import { sansFont, monoFont } from '../styles/formStyles'
-import { NAV_H, PAGE_X } from '../constants/layout'
 import { Show } from 'solid-js'
 import type { Setter } from 'solid-js'
+import { Icon } from '../components/Icon'
+import { Menu } from '../design/Menu'
+import type { MenuGroup } from '../design/Menu'
+import { browserHandlesClick, gridHref } from '../utils/navlink'
+import { makeTranslateError } from '../utils/authError'
+import { isNarrow } from '../hooks/useNarrow'
+import { useTheme } from '../ThemeContext'
 import type { Design } from '../types'
 import type { DesignPageProps } from '../components/DesignPage'
 
@@ -11,111 +14,83 @@ export interface DesignBreadcrumbDeps {
   props: DesignPageProps
   translate: (key: any, params?: any) => string
   design: () => Design | null
-  shownName: () => string
-  isLoading: () => boolean
   enterEditMode: () => void
   openUploadVersion: () => void
+  openShare: () => void
+  openPrints: () => void
+  /** The slicers, for the phone, where the page's main button is the download. */
+  slicers: () => MenuGroup[]
   guardClose: (action: () => void) => void
   setConfirmDelete: Setter<boolean>
   startSyncStream: () => void
 }
 
-/**
- * The one bar above a design: the way home, the way back, the design's name and
- * what can be done to it, and on the right the two things that are offered
- * everywhere.
- *
- * It replaces the navigation bar on this page rather than standing under it.
- * Two sticky bars came to 141px of frame before the design began, and most of
- * what the upper one offered - filter, grid or list, add a design, sync the
- * library - belongs to the grid and did nothing here.
- */
-export function designBreadcrumb(deps: DesignBreadcrumbDeps) {
-  const { props, translate, design, shownName, isLoading, enterEditMode, openUploadVersion,
-    guardClose, setConfirmDelete, startSyncStream } = deps
-  const translateSyncBlock = makeTranslateError(translate)
-  const divider = () => <div style={{ height: '25px', width: '1px', background: 'var(--border)', 'flex-shrink': '0' }} />
+/** The way back from a design to wherever it was opened from. */
+export function designBack(deps: DesignBreadcrumbDeps) {
+  const { props, translate, guardClose } = deps
   return (
-    <>
-      {/* Gone once the design turned out to be unavailable: with no name and no
-          actions left, all it still carried was a second way back, and the error
-          panel already offers one. */}
-      <Show when={design() || isLoading()}>
-      <div class="stlv-breadcrumb" style={{ background: 'var(--nav-bg)', 'backdrop-filter': 'blur(16px)', 'border-bottom': '1px solid var(--border)', padding: `0 ${PAGE_X}`, height: NAV_H, display: 'flex', 'align-items': 'center', gap: '14px', position: 'sticky', top: '0', 'z-index': '100' }}>
-        <Show when={props.chrome}>
-          {props.chrome!.logo()}
-          {divider()}
+    // An anchor for the same reason as the logo: middle click opens the grid in a
+    // new tab instead of doing nothing. A left click still runs props.onBack,
+    // which walks history back to wherever this design was opened from - a
+    // collection, say, which has no URL of its own.
+    <a class="md-design-back" href={gridHref()} aria-label={translate('btn_back')}
+      onClick={event => {
+        if (browserHandlesClick(event)) return
+        event.preventDefault()
+        guardClose(props.onBack)
+      }}>
+      <Icon name="chevronLeft" size={16} /><span>{translate('btn_back')}</span>
+    </a>
+  )
+}
+
+/**
+ * What can be done to a design. The layouts differ in how much of it stands in
+ * the open; the rest is in the menu, so every one of them offers all of it.
+ */
+export function designActions(deps: DesignBreadcrumbDeps) {
+  const { props, translate, design, enterEditMode, openUploadVersion, openShare, openPrints, slicers, setConfirmDelete, startSyncStream } = deps
+  const { layout } = useTheme()
+  const translateSyncBlock = makeTranslateError(translate)
+
+  const syncing = () => props.syncStatus === 'queued' || props.syncStatus === 'syncing'
+  const blocked = () => design()?.sync_blocked_reason || ''
+  const canSync = () => !props.isReadOnly && !!design()?.source_url
+  const syncOpen = () => layout() === 'refined' && !isNarrow()
+  const editOpen = () => !isNarrow()
+
+  const groups = (): MenuGroup[] => [
+    { items: [
+      ...(!props.isReadOnly && !editOpen() ? [{ label: translate('btn_edit'), icon: 'edit' as const, onSelect: enterEditMode }] : []),
+      { label: translate('dsgn_prints'), icon: 'sliders' as const, onSelect: openPrints },
+      ...(canSync() && !syncOpen() ? [{ label: syncing() ? translate('btn_syncing') : translate('dsgn_check_updates'), icon: 'refresh' as const,
+        disabled: syncing() || !!blocked(), hint: blocked() ? translateSyncBlock(blocked()) : undefined, onSelect: startSyncStream }] : []),
+      ...(!props.isReadOnly ? [{ label: translate('dsgn_upload_version'), icon: 'upload' as const, onSelect: openUploadVersion }] : []),
+    ] },
+    ...(isNarrow() ? slicers() : []),
+    { items: props.isReadOnly ? [] : [{ label: translate('dsgn_delete_now'), icon: 'trash' as const, danger: true, onSelect: () => { setConfirmDelete(true) } }] },
+  ]
+
+  return (
+    <div class="md-design-actions">
+      <Show when={design()?.is_shared}><span class="md-tag" title={translate('share_readonly_hint')}>{translate('shared_with_you')}</span></Show>
+      {/* Every action here operates on the design; with none loaded there is
+          nothing to offer. */}
+      <Show when={design()}>
+        <Show when={canSync() && syncOpen()}>
+          <button class="md-btn small" onClick={startSyncStream} disabled={syncing() || !!blocked()} title={blocked() ? translateSyncBlock(blocked()) : undefined}>
+            <Show when={syncing()} fallback={<Icon name="refresh" size={16} />}><span class="md-spinner" /></Show>
+            {syncing() ? translate('btn_syncing') : translate('dsgn_check_updates')}
+          </button>
         </Show>
-        {/* An anchor for the same reason as the logo: middle click opens the
-            grid in a new tab instead of doing nothing. A left click still runs
-            props.onBack, which walks history back to wherever this design was
-            opened from - a collection, say, which has no URL of its own. */}
-        <a href={gridHref()}
-          onClick={event => {
-            if (browserHandlesClick(event)) return
-            event.preventDefault()
-            guardClose(props.onBack)
-          }}
-          style={{ background: 'none', border: 'none', color: 'var(--text2)', cursor: 'pointer', ...sansFont, 'font-size': '15px', 'font-weight': '600', display: 'flex', 'align-items': 'center', gap: '5px', 'text-decoration': 'none', 'flex-shrink': '0' }}>
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="15 18 9 12 15 6"/></svg>
-          {translate('btn_back')}
-        </a>
-        <span style={{ ...sansFont, 'font-size': '16px', 'font-weight': '600', color: 'var(--text)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap', flex: '1', 'min-width': '60px' }}>
-          {/* The ellipsis means "still loading"; a design that will never arrive
-              must not keep pretending it is on its way. */}
-          {design() ? shownName() : isLoading() ? '…' : ''}
-        </span>
-        <Show when={design()?.is_shared}>
-          <span style={{ ...monoFont, 'font-size': '12px', background: 'rgba(69,123,157,0.2)', color: 'var(--accent-light)', 'border-radius': '5px', padding: '3px 9px', 'flex-shrink': '0' }}>
-            {translate('shared_with_you')}
-          </span>
-        </Show>
-        {/* Every action here operates on the design; with none loaded they were
-            offered anyway, so a design the user may not see still showed
-            "delete" and "edit" next to an empty page. */}
-        <div style={{ display: 'flex', gap: '8px', 'flex-shrink': '0' }}>
-          <Show when={!props.isReadOnly && design()?.source_url}>
-            {(() => {
-              const active = props.syncStatus === 'queued' || props.syncStatus === 'syncing'
-              const blocked = () => design()?.sync_blocked_reason || ''
-              const disabled = () => active || !!blocked()
-              return (
-                <button onClick={disabled() ? undefined : startSyncStream} disabled={disabled()}
-                  title={blocked() ? translateSyncBlock(blocked()) : undefined}
-                  style={{ padding: '8px 16px', background: 'var(--bg4)', border: '1px solid var(--border2)', 'border-radius': '9px', color: disabled() ? 'var(--muted)' : 'var(--text)', 'font-size': '14px', cursor: disabled() ? 'default' : 'pointer', ...sansFont, 'font-weight': '500', display: 'flex', 'align-items': 'center', gap: '7px', 'white-space': 'nowrap', opacity: disabled() ? '0.7' : '1' }}>
-                  <Show when={active}>
-                    <div style={{ width: '12px', height: '12px', 'flex-shrink': '0', border: '2px solid var(--muted)', 'border-top-color': 'transparent', 'border-radius': '50%', animation: 'spin 0.7s linear infinite' }} />
-                  </Show>
-                  {active ? translate('btn_syncing') : translate('btn_sync')}
-                </button>
-              )
-            })()}
+        <Show when={!props.isReadOnly}>
+          <Show when={editOpen()}><button class="md-btn small" onClick={enterEditMode}><Show when={layout() !== 'ink'}><Icon name="edit" size={16} /></Show>{translate('btn_edit')}</button></Show>
+          <Show when={layout() !== 'ink' || isNarrow()}>
+            <button class="md-btn small share" onClick={openShare} aria-label={translate('tab_share')}><Icon name="share" size={16} /><span>{translate('tab_share')}</span></button>
           </Show>
-          <Show when={!props.isReadOnly && design()}>
-            <button onClick={openUploadVersion}
-              style={{ padding: '8px 16px', background: 'var(--success-bg)', border: '1px solid var(--success-border)', 'border-radius': '9px', color: 'var(--success)', 'font-size': '14px', cursor: 'pointer', ...sansFont, 'font-weight': '600', 'white-space': 'nowrap' }}>
-              {translate('btn_upload_version')}
-            </button>
-            {/* Editing happens on a screen of its own, which this bar makes way
-                for - so there is nothing to cancel from here. */}
-            <button onClick={enterEditMode}
-              style={{ padding: '8px 16px', background: 'var(--accent)', border: '1px solid var(--accent)', 'border-radius': '9px', color: '#fff', 'font-size': '14px', cursor: 'pointer', ...sansFont, 'font-weight': '600' }}>
-              {translate('btn_edit')}
-            </button>
-            <button onClick={() => setConfirmDelete(true)}
-              style={{ padding: '8px 14px', background: 'var(--danger-bg)', border: '1px solid var(--danger-border)', 'border-radius': '9px', color: 'var(--danger)', 'font-size': '14px', cursor: 'pointer', ...sansFont }}>
-              {translate('btn_delete_design')}
-            </button>
-          </Show>
-        </div>
-        <Show when={props.chrome}>
-          {divider()}
-          <div style={{ display: 'flex', 'align-items': 'center', gap: '10px', 'flex-shrink': '0' }}>
-            {props.chrome!.globalActions()}
-          </div>
         </Show>
-      </div>
+        <Menu class="md-btn icon small more" label={translate('dsgn_more')} groups={groups}><Icon name="more" size={16} /></Menu>
       </Show>
-    </>
+    </div>
   )
 }

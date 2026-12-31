@@ -1,17 +1,24 @@
-import { ToggleSwitch } from '../ToggleSwitch'
-import { ConfirmDialog, DESIGN_UPDATE_MIN_DAYS, DisabledNotice, SaveButton, sans } from './shared'
-import { api } from '../../services/api'
 import { Show, createSignal, onCleanup } from 'solid-js'
+import { Icon } from '../Icon'
+import { api } from '../../services/api'
+import { DESIGN_UPDATE_MIN_DAYS } from '../../settings/format'
+import { Actions, ConfirmDialog, Field, Loading, Notice, SaveButton, Section, ToggleRow } from '../../settings/ui'
 import type { SyncState, User } from '../../types'
 import { MANUAL_SYNC_COOLDOWN_SECONDS, createCooldown } from '../../utils/cooldown'
+import { NOTIFICATION_PREFERENCES } from './TabNotifications'
 import { errorKey } from '../../utils/errorMessage'
-import { markDirty, resetDirty } from '../../utils/unsavedChanges'
+import { resetDirty } from '../../utils/unsavedChanges'
+
+/** How often this account's designs are checked, and the two runs by hand. */
 
 export function TabSync(props: { user: User; translate: any; showToast: (message: string, variant?: string) => void }) {
   const [prefs, setPrefs] = createSignal<Record<string, number | null>>({})
   const [enabled, setEnabled] = createSignal(true)
   const [days, setDays] = createSignal('7')
   const [loaded, setLoaded] = createSignal(false)
+  // Saving writes the notification choices along; without knowing them it would
+  // put the defaults in their place.
+  const [loadError, setLoadError] = createSignal('')
   const [saving, setSaving] = createSignal(false)
   const [syncingAll, setSyncingAll] = createSignal(false)
   // Server-wide library-sync switch; while it is off the manual trigger below
@@ -109,7 +116,7 @@ export function TabSync(props: { user: User; translate: any; showToast: (message
       setDays(String(syncDays ?? minDays()))
       setLoaded(true)
     })
-    .catch(() => setLoaded(true))
+    .catch((failure: unknown) => { setLoadError(props.translate(errorKey(failure))); setLoaded(true) })
 
   const save = async () => {
     const n = parseInt(days(), 10)
@@ -121,143 +128,74 @@ export function TabSync(props: { user: User; translate: any; showToast: (message
     setSaving(true)
     try {
       await api.saveNotifPrefs(props.user.id, {
-        sync_update:       prefs().sync_update       ?? 1,
-        download_done:     prefs().download_done     ?? 1,
-        download_failed:   prefs().download_failed   ?? 1,
-        design_shared:     prefs().design_shared     ?? 1,
-        storage_80:        prefs().storage_80        ?? 1,
+        // The row is written as a whole: whatever is left out falls back to its
+        // default, the e-mail choices among them.
+        ...Object.fromEntries(NOTIFICATION_PREFERENCES.flatMap(({ key }) => [
+          [key, prefs()[key] ?? 1], [`${key}_email`, prefs()[`${key}_email`] ?? 0],
+        ])),
         sync_min_age_days: syncDays,
       })
       setPrefs(p => ({ ...p, sync_min_age_days: syncDays }))
       props.showToast(props.translate('toast_sync_saved'))
       resetDirty()
     } catch (e: unknown) {
-      props.showToast(e instanceof Error ? e.message : props.translate('toast_sync_error'), 'error')
+      props.showToast(props.translate(errorKey(e, 'toast_sync_error')), 'error')
     }
     finally { setSaving(false) }
   }
 
+  /** Why a run cannot be started - one reason, in the order the user can act on it. */
+  const blockedReason = (blocked: boolean, minutes: number) => {
+    if (!blocked) return ''
+    if (!hasAccounts()) return props.translate('sync_needs_account_hint')
+    if (queueBusy()) return props.translate('sync_queue_busy_hint')
+    return props.translate('sync_cooldown_hint', { min: String(minutes) })
+  }
+
   return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '18px' }}>
-      <Show when={loaded()}>
-        <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-          {/* The server switch outranks this form, so it says so instead of
-              pretending the setting below has an effect. In the danger colours:
-              a grey box next to the setting it overrules read like a footnote. */}
-          <Show when={!updatesEnabled()}>
-            <div style={{ ...sans, 'font-size': '12px', 'line-height': '1.5', background: 'var(--danger-bg)', border: '1px solid var(--danger-border)', 'border-radius': '9px', padding: '10px 12px', color: 'var(--danger)' }}>
-              {props.translate('sync_server_disabled')}
-            </div>
-          </Show>
-          <div style={{ display: 'flex', 'align-items': 'center', gap: '14px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '12px', padding: '12px 14px' }}>
-            <div style={{ flex: '1' }}>
-              <div style={{ ...sans, 'font-size': '13px', 'font-weight': '600', color: 'var(--text)' }}>{props.translate('sync_enabled_label')}</div>
-              <div style={{ ...sans, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '2px' }}>{props.translate('sync_enabled_desc')}</div>
-            </div>
-            <ToggleSwitch checked={enabled()} onChange={(v) => { setEnabled(v); markDirty() }} />
-          </div>
-
+    <Show when={loaded()} fallback={<Loading />}>
+      <Section title={props.translate('sync_enabled_label')} hint={props.translate('set_sync_updates_hint')}>
+        {/* The server switch outranks this form, so it says so instead of
+            pretending the setting below has an effect. In the danger colours:
+            a grey box next to the setting it overrules read like a footnote. */}
+        <Show when={!updatesEnabled()}><Notice>{props.translate('sync_server_disabled')}</Notice></Show>
+        <Show when={!loadError()} fallback={<Notice>{loadError()}</Notice>}>
+          <ToggleRow label={props.translate('set_sync_updates_label')} checked={enabled()} onChange={setEnabled} />
           <Show when={enabled()}>
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '14px', background: 'var(--surface)', border: '1px solid var(--border)', 'border-radius': '12px', padding: '12px 14px' }}>
-              <div style={{ flex: '1' }}>
-                <div style={{ ...sans, 'font-size': '13px', 'font-weight': '600', color: 'var(--text)' }}>{props.translate('sync_interval_label')}</div>
-                <div style={{ ...sans, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '2px' }}>{props.translate('sync_interval_desc', { min: String(minDays()) })}</div>
-              </div>
-              <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-                <input
-                  type="number" min={minDays()}
-                  value={days()}
-                  onInput={(e) => { setDays(e.currentTarget.value); markDirty() }}
-                  style={{
-                    width: '70px', 'flex-shrink': '0', 'text-align': 'center', padding: '6px 10px',
-                    background: 'var(--input-bg)', 'border-radius': '9px', color: 'var(--text)',
-                    ...sans, 'font-size': '13px', outline: 'none', 'box-sizing': 'border-box',
-                    border: `1px solid ${parseInt(days(), 10) < minDays() ? 'var(--danger)' : 'var(--border2)'}`,
-                  }}
-                />
-                <span style={{ ...sans, 'font-size': '13px', color: 'var(--muted)' }}>{props.translate('sync_interval_unit')}</span>
-              </div>
-            </div>
+            <Field short type="number" min={minDays()} label={props.translate('sync_interval_label')} unit={props.translate('sync_interval_unit')}
+              hint={props.translate('sync_interval_desc', { min: String(minDays()) })} invalid={parseInt(days(), 10) < minDays()}
+              value={days()} onInput={event => setDays(event.currentTarget.value)} />
           </Show>
-        </div>
-        <SaveButton onClick={save} loading={saving()} label={props.translate('btn_save')} />
-
-        {/* - Manual library sync - */}
-        <div style={{ 'border-top': '1px solid var(--border)', 'padding-top': '18px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-          <div>
-            <div style={{ ...sans, 'font-size': '13px', 'font-weight': '600', color: 'var(--text)', 'margin-bottom': '4px' }}>{props.translate('sync_now_heading')}</div>
-            <div style={{ ...sans, 'font-size': '12px', color: 'var(--muted)', 'line-height': '1.6' }}>
-              {props.translate('sync_now_desc')}
-            </div>
-          </div>
-          <Show when={librarySyncEnabled()} fallback={<DisabledNotice text={props.translate('platform_sync_server_disabled')} />}>
-            <button
-              onClick={() => setConfirmSyncAll(true)}
-              disabled={syncAllBlocked()}
-              style={{ width: '100%', height: '40px', background: 'var(--bg3)', border: '1px solid var(--border)', 'border-radius': '10px', color: syncAllBlocked() ? 'var(--muted)' : 'var(--text2)', ...sans, 'font-size': '13px', cursor: syncAllBlocked() ? 'not-allowed' : 'pointer' }}>
-              {syncingAll() ? '…' : props.translate('sync_all_platforms_btn')}
-            </button>
-            {/* Why it is closed - one reason, in the order the user can act on it. */}
-            <Show when={syncAllBlocked() && !syncingAll()}>
-              <div style={{ ...sans, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '-6px' }}>
-                {!hasAccounts()
-                  ? props.translate('sync_needs_account_hint')
-                  : queueBusy()
-                    ? props.translate('sync_queue_busy_hint')
-                    : props.translate('sync_cooldown_hint', { min: String(cooldown.minutes()) })}
-              </div>
-            </Show>
-          </Show>
-        </div>
-
-        {/* - Update every design that has a source - */}
-        <div style={{ 'border-top': '1px solid var(--border)', 'padding-top': '18px', display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-          <div>
-            <div style={{ ...sans, 'font-size': '13px', 'font-weight': '600', color: 'var(--text)', 'margin-bottom': '4px' }}>{props.translate('update_all_heading')}</div>
-            <div style={{ ...sans, 'font-size': '12px', color: 'var(--muted)', 'line-height': '1.6' }}>
-              {props.translate('update_all_desc')}
-            </div>
-          </div>
-          <Show when={updatesEnabled()} fallback={<DisabledNotice text={props.translate('update_all_server_disabled')} />}>
-            <button
-              onClick={() => setConfirmUpdateAll(true)}
-              disabled={updateAllBlocked()}
-              style={{ width: '100%', height: '40px', background: 'var(--bg3)', border: '1px solid var(--border)', 'border-radius': '10px', color: updateAllBlocked() ? 'var(--muted)' : 'var(--text2)', ...sans, 'font-size': '13px', cursor: updateAllBlocked() ? 'not-allowed' : 'pointer' }}>
-              {updatingAll() ? '…' : props.translate('update_all_btn')}
-            </button>
-            <Show when={updateAllBlocked() && !updatingAll()}>
-              <div style={{ ...sans, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '-6px' }}>
-                {!hasAccounts()
-                  ? props.translate('sync_needs_account_hint')
-                  : queueBusy()
-                    ? props.translate('sync_queue_busy_hint')
-                    : props.translate('sync_cooldown_hint', { min: String(updateAllCooldown.minutes()) })}
-              </div>
-            </Show>
-          </Show>
-        </div>
-
-        <Show when={confirmSyncAll()}>
-          <ConfirmDialog
-            title={props.translate('platform_sync_confirm_title')}
-            body={props.translate('platform_sync_confirm_body')}
-            confirmLabel={props.translate('platform_sync_confirm_start')}
-            cancelLabel={props.translate('btn_cancel')}
-            onCancel={() => setConfirmSyncAll(false)}
-            onConfirm={runSyncAll}
-          />
+          <Actions><SaveButton onClick={save} saving={saving()} label={props.translate('btn_save')} /></Actions>
         </Show>
-        <Show when={confirmUpdateAll()}>
-          <ConfirmDialog
-            title={props.translate('update_all_confirm_title')}
-            body={props.translate('update_all_confirm_body')}
-            confirmLabel={props.translate('platform_sync_confirm_start')}
-            cancelLabel={props.translate('btn_cancel')}
-            onCancel={() => setConfirmUpdateAll(false)}
-            onConfirm={runUpdateAll}
-          />
+      </Section>
+
+      <Section title={props.translate('set_sync_library')} hint={props.translate('set_sync_library_hint')}>
+        <Show when={librarySyncEnabled()} fallback={<Notice>{props.translate('platform_sync_server_disabled')}</Notice>}>
+          <button class="md-btn" disabled={syncAllBlocked()} onClick={() => setConfirmSyncAll(true)}>
+            <Icon name="refresh" size={16} />{props.translate('sync_all_platforms_btn')}
+          </button>
+          <Show when={syncState() && !syncingAll()}><p class="md-hint after">{blockedReason(syncAllBlocked(), cooldown.minutes())}</p></Show>
         </Show>
+      </Section>
+
+      <Section title={props.translate('update_all_heading')} hint={props.translate('set_update_all_hint')}>
+        <Show when={updatesEnabled()} fallback={<Notice>{props.translate('update_all_server_disabled')}</Notice>}>
+          <button class="md-btn" disabled={updateAllBlocked()} onClick={() => setConfirmUpdateAll(true)}>
+            <Icon name="refresh" size={16} />{props.translate('update_all_btn')}
+          </button>
+          <Show when={syncState() && !updatingAll()}><p class="md-hint after">{blockedReason(updateAllBlocked(), updateAllCooldown.minutes())}</p></Show>
+        </Show>
+      </Section>
+
+      <Show when={confirmSyncAll()}>
+        <ConfirmDialog title={props.translate('platform_sync_confirm_title')} body={props.translate('platform_sync_confirm_body')}
+          confirmLabel={props.translate('platform_sync_confirm_start')} onCancel={() => setConfirmSyncAll(false)} onConfirm={runSyncAll} />
       </Show>
-    </div>
+      <Show when={confirmUpdateAll()}>
+        <ConfirmDialog title={props.translate('update_all_confirm_title')} body={props.translate('update_all_confirm_body')}
+          confirmLabel={props.translate('platform_sync_confirm_start')} onCancel={() => setConfirmUpdateAll(false)} onConfirm={runUpdateAll} />
+      </Show>
+    </Show>
   )
 }

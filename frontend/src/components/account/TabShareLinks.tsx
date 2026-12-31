@@ -1,10 +1,11 @@
+import { For, Show, createSignal } from 'solid-js'
+import { Icon } from '../Icon'
 import { useI18n } from '../../i18n/index'
 import { api } from '../../services/api'
-import { For, Show, createSignal } from 'solid-js'
+import { Cell, ConfirmDialog, Loading, Notice, Row, Section, Status, Table } from '../../settings/ui'
 import type { User, UserShareLink } from '../../types'
 import { formatDate } from '../../utils/datetime'
 import { errorKey } from '../../utils/errorMessage'
-import { mono, sans } from './shared'
 
 /**
  * Every link the member has handed out, across all of their designs.
@@ -17,11 +18,14 @@ export function TabShareLinks(props: { user: User; translate: any; showToast: (m
   const { lang } = useI18n()
   const [links, setLinks] = createSignal<UserShareLink[]>([])
   const [loaded, setLoaded] = createSignal(false)
+  const [loadError, setLoadError] = createSignal('')
+  // A link that still works is asked about first: whoever holds it is locked out.
+  const [pending, setPending] = createSignal<UserShareLink | null>(null)
   const [copied, setCopied] = createSignal('')
 
   const load = () => api.getUserShareLinks(props.user.id)
-    .then(response => setLinks(response.data || []))
-    .catch(() => {})
+    .then(response => { setLinks(response.data || []); setLoadError('') })
+    .catch((failure: unknown) => setLoadError(props.translate(errorKey(failure))))
     .finally(() => setLoaded(true))
   load()
 
@@ -51,41 +55,38 @@ export function TabShareLinks(props: { user: User; translate: any; showToast: (m
   }
 
   return (
-    <div style={{ display: 'flex', 'flex-direction': 'column', gap: '12px' }}>
-      <div style={{ ...sans, 'font-size': '12px', color: 'var(--muted)', 'line-height': '1.5' }}>
-        {props.translate('share_links_tab_intro')}
-      </div>
-      <Show when={loaded()}>
-        <Show when={links().length > 0} fallback={
-          <div style={{ ...sans, 'font-size': '13px', color: 'var(--muted)', 'text-align': 'center', padding: '26px' }}>
-            {props.translate('share_links_tab_empty')}
-          </div>
-        }>
-          <For each={links()}>{link => (
-            <div style={{ display: 'flex', 'align-items': 'center', gap: '11px', background: 'var(--surface)', border: '1px solid var(--border)',
-              'border-radius': '11px', padding: '11px 14px', opacity: link.expired ? '0.55' : '1' }}>
-              <div style={{ flex: '1', 'min-width': '0' }}>
-                <div style={{ ...sans, 'font-size': '13px', 'font-weight': '600', color: 'var(--text)', overflow: 'hidden', 'text-overflow': 'ellipsis', 'white-space': 'nowrap' }}>
-                  {link.design_name}
-                </div>
-                <div style={{ ...mono, 'font-size': '11px', color: 'var(--muted)', 'margin-top': '3px' }}>
-                  {expiry(link)} · {props.translate('share_link_views', { count: link.view_count })}
-                </div>
-              </div>
-              <button onClick={() => copy(link.token)}
-                style={{ padding: '6px 12px', background: 'var(--bg3)', border: '1px solid var(--border2)', 'border-radius': '8px',
-                  color: 'var(--text2)', 'font-size': '12px', cursor: 'pointer', ...sans, 'flex-shrink': '0' }}>
-                {copied() === link.token ? props.translate('share_link_copied') : props.translate('share_link_copy')}
-              </button>
-              <button onClick={() => remove(link)}
-                style={{ padding: '6px 12px', background: 'var(--danger-bg)', border: '1px solid var(--danger-border)', 'border-radius': '8px',
-                  color: 'var(--danger)', 'font-size': '12px', cursor: 'pointer', ...sans, 'flex-shrink': '0' }}>
-                {props.translate('btn_delete')}
-              </button>
-            </div>
-          )}</For>
+    <Show when={loaded()} fallback={<Loading />}>
+      <Section wide title={props.translate('set_links_title')} hint={props.translate('set_links_hint')}>
+        <Show when={!loadError()} fallback={<Notice>{loadError()}</Notice>}>
+          <Show when={links().length > 0} fallback={<p class="md-settings-none">{props.translate('share_links_tab_empty')}</p>}>
+            <Table columns="minmax(0, 1.7fr) minmax(0, 1fr) 80px 190px" head={[props.translate('set_col_design'), props.translate('set_col_valid'), props.translate('set_col_views'), '']}>
+              <For each={links()}>{link => (
+                <Row>
+                  <Cell><b class="md-clip" title={link.design_name}>{link.design_name}</b></Cell>
+                  <Cell label={props.translate('set_col_valid')}><Show when={link.expired} fallback={expiry(link)}><Status kind="bad">{expiry(link)}</Status></Show></Cell>
+                  <Cell label={props.translate('set_col_views')}>{link.view_count}</Cell>
+                  <Cell actions>
+                    <Show when={!link.expired}>
+                      <button class="md-btn small" onClick={() => copy(link.token)}>
+                        <Icon name={copied() === link.token ? 'check' : 'link'} size={16} />{props.translate(copied() === link.token ? 'share_link_copied' : 'share_link_copy')}
+                      </button>
+                    </Show>
+                    <button class="md-btn small quiet" onClick={() => link.expired ? remove(link) : setPending(link)}>{props.translate(link.expired ? 'btn_delete' : 'share_link_revoke')}</button>
+                  </Cell>
+                </Row>
+              )}</For>
+            </Table>
+          </Show>
         </Show>
+      </Section>
+      <Show when={pending()}>
+        {link => (
+          <ConfirmDialog danger title={props.translate('set_link_revoke_title')} body={props.translate('set_link_revoke_body', { name: link().design_name })}
+            confirmLabel={props.translate('share_link_revoke')}
+            onCancel={() => setPending(null)}
+            onConfirm={() => { const doomed = link(); setPending(null); remove(doomed) }} />
+        )}
       </Show>
-    </div>
+    </Show>
   )
 }

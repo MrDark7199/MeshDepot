@@ -1,6 +1,15 @@
 import { createContext, useContext, createSignal, JSX } from 'solid-js'
-import en from './en'
-import de from './de'
+import baseEn from './en'
+import baseDe from './de'
+import * as shell from './parts/shell'
+import * as library from './parts/library'
+import * as design from './parts/design'
+import * as settings from './parts/settings'
+import * as queue from './parts/queue'
+
+// The texts of one area each, next to the two large files that came first.
+const en = { ...baseEn, ...shell.en, ...library.en, ...design.en, ...settings.en, ...queue.en }
+const de = { ...baseDe, ...shell.de, ...library.de, ...design.de, ...settings.de, ...queue.de }
 
 type TranslationKeys = typeof en
 const AVAILABLE_LANGUAGES: Record<string, TranslationKeys> = { en, de }

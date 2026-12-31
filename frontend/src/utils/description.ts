@@ -22,7 +22,7 @@ export const descriptionCss = `
   .design-description h1, .design-description h2, .design-description h3,
   .design-description h4, .design-description h5, .design-description h6 { margin: 16px 0 8px; line-height: 1.3; }
   .design-description blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--border2); }
-  .design-description code, .design-description pre { font-family: 'DM Mono', monospace; font-size: 0.92em; }
+  .design-description code, .design-description pre { font-family: var(--font-label); font-size: 0.92em; }
   .design-description pre { margin: 0 0 10px; white-space: pre-wrap; }
   .design-description hr { margin: 14px 0; border: none; border-top: 1px solid var(--border); }
   .design-description .design-video-link { display: inline-block; margin: 0 0 10px; padding: 9px 14px;

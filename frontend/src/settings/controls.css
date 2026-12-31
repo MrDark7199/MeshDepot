@@ -1,0 +1,19 @@
+/* Switch, avatar and message box: used in the settings and outside of them. */
+.md-toggle { position: relative; flex: none; width: 42px; height: 24px; padding: 0; border: 0; border-radius: 12px; background: var(--muted3); color: var(--text); cursor: pointer; transition: background .2s; }
+.md-toggle::before { content: ''; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: var(--bg); transition: transform .2s, background .2s; }
+.md-toggle[aria-checked='true'] { background: var(--accent); }
+.md-toggle[aria-checked='true']::before { transform: translateX(18px); background: var(--on-accent); }
+.md-toggle:disabled { opacity: .45; cursor: not-allowed; }
+.md-toggle > span { display: none; }
+[data-layout='ink'] .md-toggle { width: 64px; height: 44px; border: 1px solid var(--border2); border-radius: 0; background: var(--bg2); font: 600 14px/20px var(--font-label); }
+[data-layout='ink'] .md-toggle::before { display: none; }
+[data-layout='ink'] .md-toggle > span { display: block; text-align: center; }
+[data-layout='ink'] .md-toggle[aria-checked='true'] { background: var(--text); color: var(--on-strong); }
+
+.md-avatar { flex: none; display: grid; place-items: center; border-radius: 50%; background: var(--avatar); color: var(--on-avatar); font-family: var(--font-label); font-weight: 600; line-height: 1; object-fit: cover; user-select: none; }
+[data-layout='ink'] .md-avatar { border-radius: 0; }
+
+.md-notice { padding: 10px 14px; margin-bottom: 16px; border: 1px solid var(--border2); border-radius: var(--r-md); background: var(--bg4); color: var(--text2); font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.md-notice.bad { border-color: var(--danger-border); background: var(--danger-bg); color: var(--danger); }
+.md-notice.ok { border-color: var(--success-border); background: var(--success-bg); color: var(--success); }
+[data-layout='ink'] .md-notice { border-width: 1px 1px 1px 12px; }

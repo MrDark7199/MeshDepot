@@ -1,140 +1,79 @@
-import { CardStatusBar } from './CardStatusBar'
-import type { CardStatusKind } from './CardStatusBar'
-import { CARD_H, CARD_W } from '../constants/layout'
-import { PLATFORM_COLORS, platformLabel } from '../constants/platforms'
+import { Show } from 'solid-js'
+import type { JSX } from 'solid-js'
 import { useI18n } from '../i18n/index'
-import { useAuth } from '../services/AuthContext'
-import { api } from '../services/api'
-import { For, Show, createSignal, on } from 'solid-js'
-import type { Design, SyncStatus, SyncStep } from '../types'
-import { GRADIENTS, openDesignInNewWindow, syncStepLabel } from '../utils/designDisplay'
-import { displayAuthor, displayName } from '../utils/designText'
+import { Badges, Cover, Origin, Rating, SyncBar, designHref } from '../library/DesignParts'
+import type { SyncState } from '../library/DesignParts'
+import { canCheck } from '../library/bulk'
+import { plural } from '../library/filters'
+import { printTime } from '../library/format'
+import type { Selection } from '../library/selection'
+import type { Design } from '../types'
+import { openDesignInNewWindow } from '../utils/designDisplay'
+import { displayName } from '../utils/designText'
+import { browserHandlesClick } from '../utils/navlink'
+import { Icon } from './Icon'
 
-export function DesignCard(props: {design:Design; index:number; onOpen:(design:Design)=>void; onSync?:(design:Design)=>void; syncStatus?:SyncStatus; syncProgress?:number; syncStep?:SyncStep}) {
+/**
+ * One design in the grid. Normally the name is a link that covers the whole
+ * card, so a middle click opens a new tab as it would anywhere. With a
+ * `selection` a click selects instead, and a double click opens.
+ */
+export function DesignCard(props: {
+  design: Design
+  index?: number
+  onOpen: (design: Design) => void
+  onSync?: (design: Design) => void
+  sync?: SyncState
+  selection?: Selection
+  style?: JSX.CSSProperties
+  onCoverLoad?: (image: HTMLImageElement) => void
+}) {
   const { translate, lang, translateDesigns } = useI18n()
-  const { user } = useAuth()
-  const authorName = () => displayAuthor(props.design, user()?.name)
-  const [hovered, setHovered] = createSignal(false)
-  const grad = GRADIENTS[props.index % GRADIENTS.length]
-  const gradientString = grad.length === 3
-    ? `linear-gradient(135deg,${grad[0]},${grad[1]},${grad[2]})`
-    : `linear-gradient(135deg,${grad[0]},${grad[1]})`
-  const coverUrl = () => props.design.cover_path ? api.coverUrl(props.design.cover_path) : null
-  const plat = () => props.design.source_platform
+  const name = () => displayName(props.design, lang(), translateDesigns())
+  const time = () => printTime(props.design.print_time_minutes)
+  const files = () => props.design.file_count ? plural(translate, 'lib_files', props.design.file_count) : ''
+
+  const inside = () => (
+    <>
+      <div class="md-lib-cover">
+        <Cover path={props.design.cover_path} onLoad={props.onCoverLoad} />
+        <div class="md-lib-badges"><Badges design={props.design} /></div>
+        <SyncBar sync={props.sync} />
+      </div>
+      <div class="md-lib-card-text">
+        <Show when={!props.selection} fallback={<b class="md-lib-name" title={name()}>{name()}</b>}>
+          <a class="md-lib-name" href={designHref(props.design)} title={name()}
+            onClick={event => { if (browserHandlesClick(event)) return; event.preventDefault(); props.onOpen(props.design) }}>{name()}</a>
+        </Show>
+        <p class="md-lib-by"><Origin design={props.design} /></p>
+        <p class="md-lib-meta">
+          <Show when={time()}><span class="time"><Icon name="clock" size={14} />{time()}</span></Show>
+          <Rating value={props.design.rating} />
+          <Show when={files()}><span class="files">{files()}</span></Show>
+        </p>
+      </div>
+    </>
+  )
 
   return (
-    <div class="stlv-card"
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
-      onClick={() => props.onOpen(props.design)}
-      onMouseDown={e => { if (e.button === 1) e.preventDefault() }}
-      onAuxClick={e => { if (e.button === 1) { e.preventDefault(); openDesignInNewWindow(props.design.id) } }}
-      style={{ width:CARD_W, 'border-radius':'18px', overflow:'hidden', background:'var(--bg2)',
-        'box-shadow': hovered() ? '0 20px 56px rgba(0,0,0,0.45)' : '0 4px 20px rgba(0,0,0,0.18)',
-        'transform': hovered() ? 'translateY(-8px)' : 'none', 'transition':'all 0.22s ease', cursor:'pointer',
-        'flex-shrink':'0', border: props.design.is_shared ? '1px solid var(--accent)' : '1px solid var(--border)' }}>
-
-      {/* Cover */}
-      <div class="stlv-card-cover" style={{ position:'relative', width:CARD_W, height:CARD_H, background:gradientString }}>
-        <Show when={coverUrl()}>
-          <img src={coverUrl()!} alt=""
-            style={{ width:'100%', height:'100%', 'object-fit':'cover' }}
-            onError={e => { (e.target as HTMLImageElement).style.display = 'none' }} />
+    <Show when={props.selection} fallback={
+      <article class="md-lib-card" style={props.style}>
+        {inside()}
+        <Show when={props.onSync && canCheck(props.design) && !props.sync?.status}>
+          <button class="md-btn icon small md-lib-hover" title={translate('lib_check_update')} aria-label={translate('lib_check_update')}
+            onClick={() => props.onSync!(props.design)}><Icon name="refresh" size={16} /></button>
         </Show>
-        <Show when={!coverUrl()}>
-          <div style={{ position:'absolute', inset:'0', display:'flex', 'align-items':'center', 'justify-content':'center', 'font-size':'72px', opacity:'0.18' }}>🖨️</div>
-        </Show>
-
-        {/* Shared badge */}
-        <Show when={props.design.is_shared}>
-          <div style={{ position:'absolute', top:'13px', left:'13px', background:'rgba(69,123,157,0.85)', 'border-radius':'8px', padding:'4px 10px', 'font-size':'11px', 'font-weight':'700', color:'#fff', 'font-family':"'DM Mono',monospace", 'backdrop-filter':'blur(4px)', display:'flex', 'align-items':'center', gap:'5px' }}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5">
-              <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/>
-              <polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/>
-            </svg>
-            shared
-          </div>
-        </Show>
-        <Show when={!props.design.is_shared && plat()}>
-          <div style={{ position:'absolute', top:'13px', left:'13px', background: PLATFORM_COLORS[plat()!] ?? 'rgba(0,0,0,0.72)', 'border-radius':'8px', padding:'4px 10px', 'font-size':'11px', 'font-weight':'700', color:'#fff', 'font-family':"'DM Mono',monospace", 'backdrop-filter':'blur(4px)' }}>
-            {platformLabel(plat()!, translate)}
-          </div>
-        </Show>
-        <Show when={props.design.is_hidden}>
-          <div style={{ position:'absolute', top:'13px', right:'13px', background:'rgba(168,85,247,0.85)', 'border-radius':'8px', padding:'4px 10px', 'font-size':'11px', 'font-weight':'700', color:'#fff', 'font-family':"'DM Mono',monospace", 'backdrop-filter':'blur(4px)', display:'flex', 'align-items':'center', gap:'5px' }}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
-            hidden
-          </div>
-        </Show>
-        <Show when={(props.design as any).source_deleted}>
-          <div style={{ position:'absolute', top:'13px', right:'13px', background:'rgba(230,57,70,0.85)', 'border-radius':'8px', padding:'4px 10px', 'font-size':'11px', 'font-weight':'700', color:'#fff', 'font-family':"'DM Mono',monospace", 'backdrop-filter':'blur(4px)', display:'flex', 'align-items':'center', gap:'5px' }}>
-            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-            source gone
-          </div>
-        </Show>
-
-        {/* Rating */}
-        <Show when={(props.design.rating ?? 0) > 0}>
-          <div style={{ position:'absolute', bottom:'13px', left:'13px', background:'rgba(0,0,0,0.65)', 'border-radius':'7px', padding:'3px 9px', 'font-size':'13px', color:'#f4a261', 'backdrop-filter':'blur(4px)' }}>
-            {'★'.repeat(props.design.rating ?? 0)}{'☆'.repeat(5 - (props.design.rating ?? 0))}
-          </div>
-        </Show>
-
-        {/* Sync-all status overlay */}
-        <Show when={props.syncStatus}>
-          <CardStatusBar
-            kind={props.syncStatus === 'syncing' ? 'active' : props.syncStatus as CardStatusKind}
-            label={
-              props.syncStatus === 'queued' ? translate('sync_status_queued') :
-              props.syncStatus === 'syncing' ? (syncStepLabel(translate, props.syncStep) ?? (props.syncProgress && props.syncProgress > 0 ? `${translate('sync_status_syncing')} ${props.syncProgress}%` : translate('sync_status_syncing'))) :
-              props.syncStatus === 'updated' ? translate('sync_status_updated') :
-              props.syncStatus === 'no_change' ? translate('sync_status_no_change') :
-              translate('sync_status_error')
-            }
-          />
-        </Show>
-
-        {/* Action buttons on hover */}
-        <div style={{ position:'absolute', top:'11px', right:'11px', display:'flex', gap:'6px', opacity:hovered()?'1':'0', 'transition':'opacity 0.2s' }}>
-          <button onClick={e => { e.stopPropagation(); props.onOpen(props.design) }} title="View"
-            style={{ background:'rgba(0,0,0,0.65)', border:'1px solid rgba(255,255,255,0.2)', 'border-radius':'9px', width:'36px', height:'36px', display:'flex', 'align-items':'center', 'justify-content':'center', cursor:'pointer', 'backdrop-filter':'blur(4px)' }}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2">
-              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
-            </svg>
-          </button>
-        </div>
+      </article>
+    }>{selection =>
+      <div class="md-lib-card pick" classList={{ on: selection().has(props.design.id) }} role="option" data-id={props.design.id}
+        aria-selected={selection().has(props.design.id)} aria-label={name()}
+        tabindex={selection().cursor() === props.design.id ? 0 : -1}
+        onClick={event => selection().click(event, props.design.id)}
+        onDblClick={() => props.onOpen(props.design)}
+        onMouseDown={event => { if (event.button === 1 || event.shiftKey) event.preventDefault() }}
+        onAuxClick={event => { if (event.button === 1) { event.preventDefault(); openDesignInNewWindow(props.design.id) } }}>
+        {inside()}
       </div>
-
-      {/* Footer */}
-      <div style={{ padding:'14px 16px 16px', 'border-top':`1px solid ${props.design.is_shared ? 'rgba(69,123,157,0.3)' : 'var(--border)'}` }}>
-        <div style={{ 'font-family':"'DM Sans',sans-serif", 'font-size':'16px', 'font-weight':'600', color:'var(--text)', 'white-space':'nowrap', overflow:'hidden', 'text-overflow':'ellipsis' }}>
-          {displayName(props.design, lang(), translateDesigns())}
-        </div>
-        <Show when={authorName()}>
-          <div style={{ 'font-family':"'DM Mono',monospace", 'font-size':'12px', color:'var(--muted)', 'margin-top':'3px', overflow:'hidden', 'text-overflow':'ellipsis', 'white-space':'nowrap' }}>
-            {translate('card_by')} {authorName()}
-          </div>
-        </Show>
-        <Show when={props.design.is_shared && props.design.shared_by_name}>
-          <div style={{ 'font-family':"'DM Mono',monospace", 'font-size':'11px', color:'var(--accent-light)', 'margin-top':'3px' }}>
-            ↗ {props.design.shared_by_name}
-          </div>
-        </Show>
-        <Show when={(props.design.tags?.length ?? 0) > 0}>
-          <div style={{ display:'flex', 'flex-wrap':'wrap', gap:'5px', 'margin-top':'9px' }}>
-            <For each={props.design.tags!.slice(0, 3)}>{tag =>
-              <span style={{ 'font-size':'11px', padding:'3px 8px', 'border-radius':'6px', background:tag.color+'33', color:tag.color, 'font-family':"'DM Sans',sans-serif", 'font-weight':'600' }}>
-                {tag.name}
-              </span>
-            }</For>
-            <Show when={props.design.tags!.length > 3}>
-              <span style={{ 'font-size':'11px', color:'var(--muted)', 'font-family':"'DM Mono',monospace" }}>
-                +{props.design.tags!.length - 3}
-              </span>
-            </Show>
-          </div>
-        </Show>
-      </div>
-    </div>
+    }</Show>
   )
 }
