@@ -145,10 +145,10 @@ services:
     volumes:
       # Back up this volume and you have backed up the installation.
       #
-      # To keep the data in a host directory instead of a named volume, replace
-      # the line below with a bind mount, e.g.:
-      #   - ./data:/data
-      - meshdepot_data:/data
+      # Optional: MESHDEPOT_DATA keeps the data in a host directory instead of the
+      # named volume. Use an absolute path, e.g. /srv/meshdepot. Changing it later
+      # does not move existing data; copy that over first.
+      - ${MESHDEPOT_DATA:-meshdepot_data}:/data
 
     # Optional: it only decides whether Docker calls the container healthy.
     healthcheck:
